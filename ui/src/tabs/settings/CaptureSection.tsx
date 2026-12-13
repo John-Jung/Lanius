@@ -4,7 +4,9 @@ import { useEffect, useState } from 'react';
 import { useSettingsToast } from '../../components/useSettingsToast';
 import {
   getStatus,
+  isDesktop,
   listProcesses,
+  pickCaptureExecutable,
   setLocalCapture,
   type ProcessInfo,
 } from '../../api/client';
@@ -31,6 +33,7 @@ export function CaptureSection() {
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [picker, setPicker] = useState<ProcessInfo[] | null>(null);
+  const [browsing, setBrowsing] = useState(false);
   const unavailable = state?.supported === false;
 
   useEffect(() => {
@@ -102,6 +105,24 @@ export function CaptureSection() {
     }
   };
 
+  const browseExecutable = async () => {
+    setBrowsing(true);
+    setError(null);
+    try {
+      const value = await pickCaptureExecutable(t('capture.browseTitle'));
+      if (value === null) return;
+      setRules((current) => {
+        const blank = current.findIndex((rule) => !rule.value.trim());
+        if (blank < 0) return [...current, { value, action: 'include', enabled: true }];
+        return current.map((rule, index) => index === blank ? { ...rule, value } : rule);
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBrowsing(false);
+    }
+  };
+
   return (
     <section>
       <h3>{t('capture.section')}</h3>
@@ -114,7 +135,7 @@ export function CaptureSection() {
               type="radio"
               name="capture-mode"
               checked={mode === option}
-              disabled={busy || (option !== 'off' && unavailable)}
+              disabled={busy || browsing || (option !== 'off' && unavailable)}
               onChange={() => {
                 if (option === 'filtered') setMode(option);
                 else void apply(option, rules);
@@ -204,14 +225,19 @@ export function CaptureSection() {
             >
               {t('capture.addRule')}
             </button>
+            {isDesktop() && (
+              <button type="button" disabled={busy || browsing} onClick={() => void browseExecutable()}>
+                {t('capture.browse')}
+              </button>
+            )}
             <button type="button" onClick={() => void openPicker()}>
               {t('capture.pick')}
             </button>
             <button
               type="button"
               disabled={
-                busy ||
-                rules.every((r) => !r.value.trim()) ||
+                busy || browsing ||
+                !rules.some((r) => r.enabled && r.value.trim()) ||
                 // A comma would silently split one rule into two, and the
                 // engine refuses it anyway.
                 rules.some((r) => r.value.trim() && !ruleIsValid(r))

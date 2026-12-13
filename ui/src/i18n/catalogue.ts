@@ -932,6 +932,8 @@ const en = {
   'capture.rulesHelp':
     'Each rule matches part of the executable path, so "chrome" catches Google Chrome and "/Applications/" catches everything installed there.',
   'capture.addRule': '+ Add rule',
+  'capture.browse': 'Browse for a file…',
+  'capture.browseTitle': 'Select an application executable',
   'capture.pick': 'Pick a running app',
   'capture.include': 'Include',
   'capture.exclude': 'Exclude',
@@ -2678,6 +2680,8 @@ const ko: Catalogue = {
   'capture.rulesHelp':
     '각 규칙은 실행 파일 경로의 일부와 일치합니다. "chrome"은 Google Chrome을, "/Applications/"는 그 아래 설치된 모든 앱을 잡습니다.',
   'capture.addRule': '+ 규칙 추가',
+  'capture.browse': '파일 찾아보기…',
+  'capture.browseTitle': '앱 실행 파일 선택',
   'capture.pick': '실행 중인 앱에서 고르기',
   'capture.include': '포함',
   'capture.exclude': '제외',

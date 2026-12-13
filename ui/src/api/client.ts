@@ -1929,6 +1929,13 @@ export async function pickDirectory(title: string, start?: string): Promise<stri
   return (await internals.invoke('pick_directory', { title, start: start ?? null })) as string | null;
 }
 
+/** Pick an executable with the native file dialog. */
+export async function pickCaptureExecutable(title: string): Promise<string | null> {
+  const internals = shell();
+  if (!internals) throw new Error('Desktop shell is unavailable');
+  return (await internals.invoke('pick_capture_executable', { title })) as string | null;
+}
+
 /** True when the shell can install an update itself. */
 export function canInstallUpdates(): boolean {
   return shell() !== null;

@@ -184,6 +184,43 @@ describe('system capture', () => {
     await waitFor(() => expect(posted).toEqual([{ spec: 'chrome,!Slack' }]));
   });
 
+  it('adds a native file selection to the rules and saves the full path on apply', async () => {
+    const path = String.raw`C:\Program Files\Nexon\NexonPlug.exe`;
+    const invoke = vi.fn().mockResolvedValue(path);
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke });
+    render(<CaptureSection />);
+    await userEvent.click(await screen.findByLabelText(t('capture.filtered')));
+    await userEvent.click(screen.getByRole('button', { name: t('capture.browse') }));
+
+    expect(invoke).toHaveBeenCalledWith('pick_capture_executable', { title: t('capture.browseTitle') });
+    expect(await screen.findByDisplayValue(path)).toBeTruthy();
+    expect(posted).toEqual([]);
+    await userEvent.click(screen.getByRole('button', { name: t('capture.apply') }));
+    await waitFor(() => expect(posted).toEqual([{ spec: path }]));
+  });
+
+  it('keeps a blank rule on cancel and fills it on the next file selection', async () => {
+    const path = String.raw`C:\Apps\Example.EXE`;
+    const invoke = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(path);
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke });
+    render(<CaptureSection />);
+    await userEvent.click(await screen.findByLabelText(t('capture.filtered')));
+    await userEvent.click(screen.getByRole('button', { name: t('capture.addRule') }));
+    await userEvent.selectOptions(screen.getByLabelText(t('capture.ruleAction', { index: '1' })), 'exclude');
+    const browse = screen.getByRole<HTMLButtonElement>('button', { name: t('capture.browse') });
+
+    await userEvent.click(browse);
+    await waitFor(() => expect(browse.disabled).toBe(false));
+    expect(screen.getByLabelText<HTMLInputElement>(t('capture.ruleValue', { index: '1' })).value).toBe('');
+
+    await userEvent.click(browse);
+    expect(await screen.findByDisplayValue(path)).toBeTruthy();
+    expect(screen.getByLabelText<HTMLInputElement>(t('capture.ruleValue', { index: '1' })).value).toBe(path);
+    expect(screen.getByLabelText<HTMLSelectElement>(t('capture.ruleAction', { index: '1' })).value).toBe('exclude');
+    expect(screen.getAllByRole('textbox')).toHaveLength(1);
+    expect(posted).toEqual([]);
+  });
+
   it('leaves a disabled rule out without deleting it', async () => {
     render(<CaptureSection />);
     await userEvent.click(await screen.findByLabelText(t('capture.filtered')));

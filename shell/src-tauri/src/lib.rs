@@ -353,6 +353,35 @@ async fn pick_directory(
     .map_err(|error| error.to_string())?
 }
 
+/// Pick an executable path for a capture rule.
+#[tauri::command]
+async fn pick_capture_executable(
+    window: tauri::WebviewWindow,
+    title: String,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let dialog = window.dialog().file().set_parent(&window).set_title(title);
+        #[cfg(windows)]
+        let dialog = dialog.add_filter("*.exe", &["exe"]);
+        let Some(selected) = dialog.blocking_pick_file() else {
+            return Ok(None);
+        };
+        let path = selected.into_path().map_err(|error| error.to_string())?;
+        #[cfg(windows)]
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        {
+            return Err("Select an .exe file".into());
+        }
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 /// Locate the bundled engine binary, or fall back to the dev checkout.
 /// A port from the environment, falling back to the default. An
 /// unparseable value is ignored rather than taken as 0.
@@ -1643,6 +1672,7 @@ pub fn run() {
             open_external,
             open_directory,
             pick_directory,
+            pick_capture_executable,
             list_projects,
             rename_project,
             delete_project,
