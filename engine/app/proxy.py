@@ -1511,6 +1511,10 @@ class ProxyEngine:
         Run before the process is killed. The store keeps every committed
         write through a kill (SQLite WAL), so once nothing new can arrive
         and the capture buffers are saved, nothing captured is lost.
+
+        This is a one-way step towards exit: the proxy stays closed. Anything
+        that restarts the proxy (a listener change, for example) opens it
+        again.
         """
         await self.fuzzer.stop_all()
         await self.replay.cancel_active("Lanius shutting down")

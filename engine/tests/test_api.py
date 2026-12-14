@@ -72,27 +72,26 @@ def seed(client, flow_id: str, **kwargs) -> None:
 def test_prepare_stop_ends_traffic_then_saves_captures(client) -> None:
     engine = client.app.state.engine
     order: list[str] = []
-    for name, method in (
-        ("fuzzer", engine.fuzzer.stop_all),
-        ("listeners", engine._stop_listeners),
-        ("save", engine.capture.persist_pending),
-    ):
+    steps = (
+        ("fuzzer", engine.fuzzer, "stop_all"),
+        ("replay", engine.replay, "cancel_active"),
+        ("listeners", engine, "_stop_listeners"),
+        ("save", engine.capture, "persist_pending"),
+    )
+    for name, owner, attribute in steps:
+        method = getattr(owner, attribute)
+
         async def step(*args, _name=name, _method=method, **kwargs):
             order.append(_name)
             return await _method(*args, **kwargs)
 
-        if name == "fuzzer":
-            engine.fuzzer.stop_all = step
-        elif name == "listeners":
-            engine._stop_listeners = step
-        else:
-            engine.capture.persist_pending = step
+        setattr(owner, attribute, step)
 
     response = client.post("/api/prepare-stop")
     assert response.status_code == 200
     assert response.json() == {"ready": True}
     # Nothing may be captured after the save, so traffic ends first.
-    assert order == ["fuzzer", "listeners", "save"]
+    assert order == ["fuzzer", "replay", "listeners", "save"]
 
 
 def test_prepare_stop_closes_the_proxy_listener(client) -> None:

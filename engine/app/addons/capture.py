@@ -558,7 +558,8 @@ class CaptureAddon:
 
         This is what a hard stop would otherwise lose: queued captures and
         the bytes of raw TCP streams whose periodic save is still pending.
-        Runs on the proxy loop, which owns those timers.
+        Must run on the engine's event loop, which owns those timers;
+        mitmproxy and the API share that one loop.
         """
         for handle, flow in list(self._tcp_flushes.values()):
             handle.cancel()

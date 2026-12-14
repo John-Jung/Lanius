@@ -105,6 +105,24 @@ def engine(tmp_path):
             process.wait(10)
 
 
+def _shell_prepare_stop(port: int) -> str:
+    """Send the request exactly as the desktop shell writes it.
+
+    Mirrors ``request_engine_prepare_stop_at`` in shell/src-tauri/src/lib.rs,
+    including ``Host: localhost`` without a port, which the engine's Host
+    allowlist must accept. A refusal there would silently send the shell
+    down its fallback stop path.
+    """
+    request = (
+        "POST /api/prepare-stop HTTP/1.1\r\nHost: localhost\r\n"
+        f"Authorization: Bearer {TOKEN}\r\nContent-Length: 0\r\n"
+        "Connection: close\r\n\r\n"
+    )
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+        sock.sendall(request.encode())
+        return sock.makefile("rb").readline().decode()
+
+
 def _read_after_kill(db_path: Path) -> tuple[set[str], str]:
     # Windows releases a killed process's file handles a moment after it
     # exits (about 50 ms here); opening the WAL database sooner fails.
@@ -130,7 +148,7 @@ def test_flushed_captures_survive_a_hard_kill(engine, target) -> None:
         with proxied.open(f"http://127.0.0.1:{target}{path}", timeout=10) as response:
             assert response.read() == b"captured"
 
-    assert _api(api_port, "POST", "/api/prepare-stop") == 200
+    assert _shell_prepare_stop(api_port).startswith("HTTP/1.1 200 ")
     # No traffic can arrive between the save and the kill.
     with pytest.raises(OSError):
         socket.create_connection(("127.0.0.1", proxy_port), timeout=2).close()
