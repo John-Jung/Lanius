@@ -13,10 +13,10 @@ import argparse
 import json
 import logging
 import os
-import signal
 import sys
 import threading
 import time
+from typing import Any
 
 from .config import Settings
 
@@ -26,9 +26,12 @@ logger = logging.getLogger(__name__)
 # is unnoticeable in use, but the tests wait for a real poll, so they set
 # this lower rather than sleeping through the production interval.
 PARENT_POLL_SECONDS = float(os.environ.get("LANIUS_PARENT_POLL_SECONDS", "2.0"))
-SHUTDOWN_GRACE_SECONDS = float(
-    os.environ.get("LANIUS_SHUTDOWN_GRACE_SECONDS", "3.0")
-)
+# How long the watchdog lets the engine end traffic and save captures before
+# it exits. That normally takes milliseconds; this only bounds a stuck one.
+PREPARE_STOP_TIMEOUT_SECONDS = 2.0
+
+# The application once ``main`` has built it, for the watchdog's last save.
+_app: Any = None
 
 
 def watch_parent(parent_pid: int) -> None:
@@ -47,9 +50,7 @@ def watch_parent(parent_pid: int) -> None:
             time.sleep(PARENT_POLL_SECONDS)
             if not _pid_alive(parent_pid):
                 logger.warning("supervisor %s exited; shutting down", parent_pid)
-                _request_shutdown()
-                time.sleep(SHUTDOWN_GRACE_SECONDS)
-                logger.warning("graceful shutdown timed out; exiting")
+                _prepare_exit()
                 os._exit(0)
 
     thread = threading.Thread(target=_watch, name="parent-watchdog", daemon=True)
@@ -80,18 +81,22 @@ def _supervisor_pid() -> int | None:
     return parent
 
 
-def _request_shutdown() -> None:
-    """Ask the server to stop, then let the caller hard-exit if it stalls.
+def _prepare_exit() -> None:
+    """End traffic and save captures, then let the caller exit at once.
 
-    Windows has no SIGTERM delivery to self in the POSIX sense, so raise
-    SIGINT there, which CPython maps onto the console Ctrl-C path that
-    uvicorn already handles.
+    The store keeps every committed write through a hard exit (SQLite WAL),
+    so this, not a full graceful shutdown, is what an exit must wait for.
+    It also avoids signalling ourselves: on Windows ``os.kill`` with SIGINT
+    or SIGTERM is TerminateProcess.
     """
-    sig = signal.SIGINT if os.name == "nt" else signal.SIGTERM
+    app = _app
+    prepare = getattr(getattr(app, "state", None), "prepare_stop_from_thread", None)
+    if prepare is None:
+        return
     try:
-        os.kill(os.getpid(), sig)
-    except (OSError, ValueError):  # pragma: no cover - platform dependent
-        logger.debug("could not signal self; falling back to exit")
+        prepare(PREPARE_STOP_TIMEOUT_SECONDS)
+    except Exception:
+        logger.warning("could not save pending captures before exit", exc_info=True)
 
 
 def _pid_alive(pid: int) -> bool:
@@ -221,7 +226,9 @@ def main(argv: list[str] | None = None) -> None:
 
     from .api import create_app
 
+    global _app
     app = create_app(settings)
+    _app = app
     uvicorn.run(
         app,
         host=settings.api_host,

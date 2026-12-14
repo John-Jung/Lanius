@@ -542,9 +542,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if mcp_app is not None and hasattr(mcp_app, "router"):
                 await stack.enter_async_context(mcp_app.router.lifespan_context(mcp_app))
             startup_progress.report("api")
+            loop = asyncio.get_running_loop()
+
+            def prepare_stop_from_thread(timeout: float) -> None:
+                """Let the watchdog thread prepare a hard exit."""
+                asyncio.run_coroutine_threadsafe(engine.prepare_stop(), loop).result(timeout)
+
+            app.state.prepare_stop_from_thread = prepare_stop_from_thread
             try:
                 yield
             finally:
+                app.state.prepare_stop_from_thread = None
                 await egress_ip.stop()
                 mcp_server = getattr(app.state, "mcp", None)
                 if mcp_server is not None:
@@ -781,6 +789,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await engine.restart_for_scope_egress()
             broker.publish("lockdown.changed", result)
             return result
+
+    @app.post("/api/prepare-stop")
+    async def prepare_stop() -> dict[str, Any]:
+        """End all traffic and save captures, so the engine may be killed.
+
+        The desktop shell calls this right before it stops the engine.
+        SQLite in WAL mode keeps every committed write through a hard kill;
+        only the capture queue and pending raw TCP saves live in memory.
+        The proxy no longer accepts traffic afterwards.
+        """
+        await engine.prepare_stop()
+        return {"ready": True}
 
     @app.get("/api/status")
     async def status() -> dict[str, Any]:

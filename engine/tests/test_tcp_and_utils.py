@@ -148,6 +148,36 @@ def test_shutdown_writes_pending_tcp_stream(monkeypatch) -> None:
     store.close()
 
 
+def test_persist_pending_saves_streams_and_queued_captures_without_stopping(
+    monkeypatch,
+) -> None:
+    """What a hard stop would lose is durable after one call."""
+    import asyncio
+
+    from app.addons import capture
+
+    monkeypatch.setattr(capture, "TCP_MESSAGE_FLUSH_SECONDS", 60)
+    store = FlowStore()
+    addon = CaptureAddon(store, EventBroker(), flush_seconds=60)
+    stream = make_tcp_flow()
+    exchange = tflow.tflow(resp=True)
+
+    async def scenario() -> None:
+        addon.tcp_message(stream)  # held for the 60 s stream interval
+        addon.response(exchange)  # held for the 60 s batch window
+        assert store.get(stream.id) is None
+        await addon.persist_pending()
+        assert store.get(stream.id) is not None
+        assert store.get(exchange.id) is not None
+        # Capture keeps going afterwards.
+        assert addon.writer_status()["running"] is True
+        assert addon._tcp_flushes == {}
+        await addon.done()
+
+    asyncio.run(scenario())
+    store.close()
+
+
 def test_tcp_flows_appear_in_history(client) -> None:
     flow = make_tcp_flow()
     client.app.state.engine.capture.tcp_message(flow)

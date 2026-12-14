@@ -69,6 +69,53 @@ def seed(client, flow_id: str, **kwargs) -> None:
     client.app.state.store.upsert(FlowRecord(**base))
 
 
+def test_prepare_stop_ends_traffic_then_saves_captures(client) -> None:
+    engine = client.app.state.engine
+    order: list[str] = []
+    for name, method in (
+        ("fuzzer", engine.fuzzer.stop_all),
+        ("listeners", engine._stop_listeners),
+        ("save", engine.capture.persist_pending),
+    ):
+        async def step(*args, _name=name, _method=method, **kwargs):
+            order.append(_name)
+            return await _method(*args, **kwargs)
+
+        if name == "fuzzer":
+            engine.fuzzer.stop_all = step
+        elif name == "listeners":
+            engine._stop_listeners = step
+        else:
+            engine.capture.persist_pending = step
+
+    response = client.post("/api/prepare-stop")
+    assert response.status_code == 200
+    assert response.json() == {"ready": True}
+    # Nothing may be captured after the save, so traffic ends first.
+    assert order == ["fuzzer", "listeners", "save"]
+
+
+def test_prepare_stop_closes_the_proxy_listener(client) -> None:
+    port = client.get("/api/status").json()["proxy"]["port"]
+    with socket.create_connection(("127.0.0.1", port), timeout=2):
+        pass
+    assert client.post("/api/prepare-stop").status_code == 200
+    with pytest.raises(OSError):
+        socket.create_connection(("127.0.0.1", port), timeout=2).close()
+
+
+def test_prepare_stop_refuses_foreign_sites(client) -> None:
+    calls: list[bool] = []
+
+    async def prepare_stop() -> None:
+        calls.append(True)
+
+    client.app.state.engine.prepare_stop = prepare_stop
+    response = client.post("/api/prepare-stop", headers={"Origin": "https://evil.example"})
+    assert response.status_code == 403
+    assert calls == []
+
+
 def test_status_reports_running_proxy(client) -> None:
     data = client.get("/api/status").json()
     assert data["proxy"]["running"] is True

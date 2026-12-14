@@ -167,8 +167,7 @@ def test_watchdog_exits_when_the_parent_dies(tmp_path) -> None:
     pid_file = tmp_path / "child.pid"
     launcher_code = (
         "import os, subprocess, sys, time\n"
-        "env = dict(os.environ, LANIUS_PARENT_POLL_SECONDS='0.1',\n"
-        "           LANIUS_SHUTDOWN_GRACE_SECONDS='0.2')\n"
+        "env = dict(os.environ, LANIUS_PARENT_POLL_SECONDS='0.1')\n"
         "child = subprocess.Popen(\n"
         f"    [sys.executable, '-c', {child_code!r}, str(os.getpid())], env=env\n"
         ")\n"
@@ -250,8 +249,7 @@ def test_watchdog_uses_an_explicit_supervisor_pid(tmp_path) -> None:
     launcher_code = (
         "import os, subprocess, sys, time\n"
         "env = dict(os.environ, SUPERVISOR=str(os.getpid()),\n"
-        "           LANIUS_PARENT_POLL_SECONDS='0.1',\n"
-        "           LANIUS_SHUTDOWN_GRACE_SECONDS='0.2')\n"
+        "           LANIUS_PARENT_POLL_SECONDS='0.1')\n"
         f"child = subprocess.Popen([sys.executable, '-c', {child_code!r}], env=env)\n"
         f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
         "time.sleep(1)\n"
@@ -269,33 +267,39 @@ def test_watchdog_uses_an_explicit_supervisor_pid(tmp_path) -> None:
 # --- cross-platform helpers -----------------------------------------------
 
 
-def test_request_shutdown_picks_the_right_signal(monkeypatch) -> None:
-    """Windows cannot deliver SIGTERM to itself, so SIGINT is used there."""
-    import signal as signal_module
+def test_watchdog_prepares_the_stop_before_exiting(monkeypatch) -> None:
+    """The watchdog's exit waits only for the save, not a full shutdown."""
+    from types import SimpleNamespace
 
     from app import main as main_module
 
-    sent: list[int] = []
-    monkeypatch.setattr(main_module.os, "kill", lambda _pid, sig: sent.append(sig))
-
-    monkeypatch.setattr(main_module.os, "name", "posix")
-    main_module._request_shutdown()
-    assert sent == [signal_module.SIGTERM]
-
-    sent.clear()
-    monkeypatch.setattr(main_module.os, "name", "nt")
-    main_module._request_shutdown()
-    assert sent == [signal_module.SIGINT]
+    timeouts: list[float] = []
+    app = SimpleNamespace(state=SimpleNamespace(prepare_stop_from_thread=timeouts.append))
+    monkeypatch.setattr(main_module, "_app", app)
+    main_module._prepare_exit()
+    assert timeouts == [main_module.PREPARE_STOP_TIMEOUT_SECONDS]
 
 
-def test_request_shutdown_survives_a_failing_kill(monkeypatch) -> None:
+def test_watchdog_exit_survives_a_failing_or_missing_save(monkeypatch) -> None:
+    from types import SimpleNamespace
+
     from app import main as main_module
 
-    def boom(_pid, _sig):
-        raise OSError("not permitted")
+    def stuck(_timeout: float) -> None:
+        raise TimeoutError("store is busy")
 
-    monkeypatch.setattr(main_module.os, "kill", boom)
-    main_module._request_shutdown()  # must not raise
+    monkeypatch.setattr(
+        main_module, "_app", SimpleNamespace(state=SimpleNamespace(prepare_stop_from_thread=stuck))
+    )
+    main_module._prepare_exit()  # must not raise
+
+    # Before the API starts, or after it stopped, there is nothing to save.
+    monkeypatch.setattr(main_module, "_app", None)
+    main_module._prepare_exit()
+    monkeypatch.setattr(
+        main_module, "_app", SimpleNamespace(state=SimpleNamespace(prepare_stop_from_thread=None))
+    )
+    main_module._prepare_exit()
 
 
 def test_pid_alive_uses_the_windows_probe(monkeypatch) -> None:

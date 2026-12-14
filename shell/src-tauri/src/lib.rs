@@ -791,16 +791,65 @@ fn with_log_tail(message: String) -> String {
     }
 }
 
+/// Ask the engine to end all traffic and save its captures.
+///
+/// The engine's store keeps committed writes through a hard kill (SQLite
+/// WAL); only its capture queue and pending raw TCP saves are in memory.
+/// The engine closes its proxy listeners and live connections first, so
+/// after this succeeds it can be killed at once without losing captures.
+fn request_engine_prepare_stop() -> bool {
+    let Ok(socket) = format!("{API_HOST}:{}", api_port()).parse::<SocketAddr>() else {
+        return false;
+    };
+    request_engine_prepare_stop_at(socket, api_token())
+}
+
+fn request_engine_prepare_stop_at(socket: SocketAddr, token: &str) -> bool {
+    let Ok(mut stream) = TcpStream::connect_timeout(&socket, Duration::from_millis(300)) else {
+        return false;
+    };
+    // This takes milliseconds; a slower answer means the store is stuck,
+    // and waiting longer would only delay the stop.
+    if stream
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .is_err()
+    {
+        return false;
+    }
+    let request = format!(
+        "POST /api/prepare-stop HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    if stream.write_all(request.as_bytes()).is_err() {
+        return false;
+    }
+    let mut line = String::new();
+    BufReader::new(stream.take(256))
+        .read_line(&mut line)
+        .map(|_| line.starts_with("HTTP/1.1 200 "))
+        .unwrap_or(false)
+}
+
 fn stop_engine(state: &EngineProcess) {
     if let Some(mut child) = state.0.lock().expect("engine lock").take() {
         log::info!("stopping engine");
-        // SIGTERM lets the engine shut down cleanly. Ensure any child in
-        // its process group is gone before another project uses the ports.
+        let prepared = request_engine_prepare_stop();
+        if !prepared {
+            log::warn!("engine did not confirm saving captures; stopping it anyway");
+        }
+        // Once traffic has ended and captures are saved nothing else needs
+        // a graceful stop, so the process group is killed at once. Otherwise SIGTERM gives the
+        // engine's own shutdown a chance to save them. Either way any child
+        // in its group is gone before another project uses the ports.
         #[cfg(unix)]
         unsafe {
             let group = child.id() as i32;
-            libc::killpg(group, libc::SIGTERM);
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let grace = if prepared {
+                Duration::ZERO
+            } else {
+                libc::killpg(group, libc::SIGTERM);
+                Duration::from_secs(3)
+            };
+            let deadline = Instant::now() + grace;
             while Instant::now() < deadline {
                 let _ = child.try_wait();
                 if libc::killpg(group, 0) != 0 {
@@ -1965,6 +2014,62 @@ mod tests {
             );
             server.join().expect("server");
         }
+    }
+
+    #[test]
+    fn prepare_stop_request_sends_the_token_and_needs_a_confirmation() {
+        for (status, confirmed) in [("200 OK", true), ("401 Unauthorized", false)] {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+            let socket = listener.local_addr().expect("addr");
+            let server = std::thread::spawn(move || {
+                let (stream, _) = listener.accept().expect("accept");
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut head = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).expect("read") == 0 || line == "\r\n" {
+                        break;
+                    }
+                    head.push_str(&line);
+                }
+                let mut stream = stream;
+                let reply = format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\n\r\n");
+                stream.write_all(reply.as_bytes()).expect("reply");
+                head
+            });
+            assert_eq!(
+                request_engine_prepare_stop_at(socket, "test-token"),
+                confirmed
+            );
+            let head = server.join().expect("server");
+            assert!(head.starts_with("POST /api/prepare-stop HTTP/1.1\r\n"));
+            assert!(head.contains("Authorization: Bearer test-token\r\n"));
+        }
+    }
+
+    #[test]
+    fn prepare_stop_request_fails_fast_without_an_engine() {
+        let socket = {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+            listener.local_addr().expect("addr")
+        };
+        let started = Instant::now();
+        assert!(!request_engine_prepare_stop_at(socket, "test-token"));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn prepare_stop_request_gives_up_on_an_engine_that_does_not_answer() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let socket = listener.local_addr().expect("addr");
+        let server = std::thread::spawn(move || {
+            let (_stream, _) = listener.accept().expect("accept");
+            std::thread::sleep(Duration::from_secs(3)); // stuck store
+        });
+        let started = Instant::now();
+        assert!(!request_engine_prepare_stop_at(socket, "test-token"));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        server.join().expect("server");
     }
 
     #[test]

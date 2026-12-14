@@ -1505,6 +1505,20 @@ class ProxyEngine:
         await self.stop()
         await self.start()
 
+    async def prepare_stop(self) -> None:
+        """Get ready for a hard stop: end all traffic, then save captures.
+
+        Run before the process is killed. The store keeps every committed
+        write through a kill (SQLite WAL), so once nothing new can arrive
+        and the capture buffers are saved, nothing captured is lost.
+        """
+        await self.fuzzer.stop_all()
+        await self.replay.cancel_active("Lanius shutting down")
+        # Closes the listening sockets and the browser's live (keep-alive)
+        # connections, so no capture can arrive after the save below.
+        await self._stop_listeners()
+        await self.capture.persist_pending()
+
     async def _stop_listeners(self) -> None:
         """Close the listening sockets before shutting the master down.
 
