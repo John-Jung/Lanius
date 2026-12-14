@@ -285,7 +285,7 @@ export type UiTab =
 
 export type EngineEvent =
   | { type: 'hello'; data: { version: string } }
-  | { type: 'flow.request' | 'flow.response' | 'flow.error'; data: FlowSummary }
+  | { type: 'flow.request' | 'flow.response_headers' | 'flow.response' | 'flow.error'; data: FlowSummary }
   | { type: 'flow.annotation'; data: { id: string; bookmarked: boolean; annotation_color: HistoryColor | null } }
   | { type: 'flows.cleared'; data: Record<string, never> }
   | { type: 'project.imported'; data: { flows: number; scope: number; workspace: number } }

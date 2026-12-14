@@ -14,6 +14,11 @@ import { useLocalSourceIpColumn } from '../historySourceColumn';
 import { useEgressIpEstimates } from '../useEgressIpEstimates';
 import { selectModeOf, type SelectMode } from '../tabs/flowSelection';
 
+function isDownloading(flow: FlowSummary): boolean {
+  return flow.type === 'http' && flow.status_code !== null
+    && flow.completed_at === null && flow.duration_ms === null && !flow.error;
+}
+
 interface Props {
   flows: FlowSummary[];
   selectedId: string | null;
@@ -182,8 +187,11 @@ export function FlowTable({ flows, selectedId, selectedIds, onSelect, onSelectAl
               <td className="mono truncate" title={formatUrl(flow)}>
                 <MarkedText text={`${flow.path || ''}${flow.query ? `?${flow.query}` : ''}`} query={searchQuery} />
               </td>
-              <td className={`mono ${statusClass(flow.status_code)}`} title={flow.error ?? undefined}>
-                {flow.status_code ?? (flow.error ? 'ERR' : '…')}
+              <td
+                className={`mono ${flow.error ? 'status-5xx' : statusClass(flow.status_code)}`}
+                title={flow.error ?? undefined}
+              >
+                {flow.error ? 'ERR' : flow.status_code ?? '…'}
               </td>
               <td
                 className={flow.modified ? 'mono col-modified is-modified' : 'mono col-modified'}
@@ -191,7 +199,9 @@ export function FlowTable({ flows, selectedId, selectedIds, onSelect, onSelectAl
               >
                 {flow.modified ? '✓' : ''}
               </td>
-              <td className="mono num">{formatBytes(flow.response_size)}</td>
+              {isDownloading(flow)
+                ? <td className="flow-downloading num" title={t('flow.downloading')}>{t('flow.downloading')}</td>
+                : <td className="mono num">{formatBytes(flow.response_size)}</td>}
               <td className="mono num">{formatDuration(flow.duration_ms)}</td>
               {showSourceIp && <td className="mono" title={t('flow.localSourceIpHint')}>
                 {flow.local_source_ip || '—'}

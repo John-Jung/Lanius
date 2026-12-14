@@ -1086,6 +1086,43 @@ describe('ProxyTab', () => {
     expect(screen.getAllByText('live.test')).toHaveLength(1);
   });
 
+  it.each(['flow.response', 'flow.error'] as const)(
+    'shows downloads under the 2xx filter and replaces receiving state on %s',
+    async (terminalEvent) => {
+      const user = userEvent.setup();
+      render(<ProxyTab />);
+      await screen.findByText('seeded.test');
+      await user.click(screen.getByRole('button', { name: t('filter.button') }));
+      const dialog = screen.getByRole('dialog');
+      await user.click(within(dialog).getByLabelText('2xx'));
+      await user.click(within(dialog).getByRole('button', { name: t('filter.apply') }));
+
+      const socket = MockSocket.instances[0];
+      const pending = { ...live, completed_at: null, response_size: 0 };
+      act(() => socket.emit('flow.request', pending));
+      expect(screen.queryByText('live.test')).toBeNull();
+
+      const receiving = { ...pending, status_code: 200 };
+      act(() => socket.emit('flow.response_headers', receiving));
+      const row = (await screen.findByText('live.test')).closest('tr')!;
+      expect(within(row).getByText('200')).toBeTruthy();
+      expect(within(row).getByText(t('flow.downloading'))).toBeTruthy();
+
+      const interrupted = terminalEvent === 'flow.error';
+      act(() => socket.emit(terminalEvent, interrupted
+        ? { ...receiving, error: 'Connection closed' }
+        : { ...receiving, completed_at: 1002, duration_ms: 2000, response_size: 1024 * 1024 }));
+      expect(within(row).queryByText(t('flow.downloading'))).toBeNull();
+      if (interrupted) {
+        expect(within(row).getByText('ERR')).toHaveProperty('title', 'Connection closed');
+      } else {
+        expect(within(row).getByText('1.0 MB')).toBeTruthy();
+        expect(within(row).getByText('2.00 s')).toBeTruthy();
+      }
+      expect(screen.getAllByText('live.test')).toHaveLength(1);
+    },
+  );
+
   it('marks requests changed by automatic or interactive modification', async () => {
     render(<ProxyTab />);
     await screen.findByText('seeded.test');

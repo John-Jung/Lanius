@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
@@ -745,6 +746,86 @@ def _reopen(tmp_path, port: int) -> ProxyEngine:
         confdir=tmp_path / "mitm",
     )
     return ProxyEngine(settings, FlowStore(settings.db_path), EventBroker())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disconnect", [False, True])
+async def test_http_download_is_in_history_before_the_body_finishes(tmp_path, disconnect) -> None:
+    finish = asyncio.Event()
+    chunk = b"x" * (512 * 1024)
+    body_size = len(chunk) * 2
+
+    async def origin(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(
+                f"HTTP/1.1 200 OK\r\nContent-Length: {body_size}\r\n"
+                "Connection: close\r\n\r\n".encode()
+            )
+            writer.write(chunk)
+            await writer.drain()
+            await finish.wait()
+            if not disconnect:
+                writer.write(chunk)
+                await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    server = await asyncio.start_server(origin, "127.0.0.1", 0)
+    origin_port = server.sockets[0].getsockname()[1]
+    port = free_port()
+    proxy = engine(tmp_path, port)
+    events = proxy.broker.subscribe()
+    client = None
+
+    async def flow_event(event_type):
+        async with asyncio.timeout(5):
+            while True:
+                event = await events.get()
+                if event["type"] == event_type:
+                    return event["data"]
+
+    try:
+        await proxy.start()
+        reader, client = await asyncio.open_connection("127.0.0.1", port)
+        client.write(
+            f"GET http://127.0.0.1:{origin_port}/slow.bin HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{origin_port}\r\nConnection: close\r\n\r\n".encode()
+        )
+        await client.drain()
+
+        receiving = await flow_event("flow.response_headers")
+        rows = proxy.store.page_summaries(status_classes=[2])["items"]
+        assert [row["id"] for row in rows] == [receiving["id"]]
+        assert rows[0]["status_code"] == 200
+        assert rows[0]["completed_at"] is None
+        assert rows[0]["response_size"] == 0
+
+        finish.set()
+        if disconnect:
+            ended = await flow_event("flow.error")
+            assert ended["error"]
+        else:
+            await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 5)
+            assert len(await asyncio.wait_for(reader.readexactly(body_size), 5)) == body_size
+            ended = await flow_event("flow.response")
+            assert ended["completed_at"] is not None
+            assert ended["duration_ms"] is not None
+            assert ended["response_size"] == body_size
+        assert ended["id"] == receiving["id"]
+        assert ended["request_number"] == receiving["request_number"]
+        assert proxy.store.count() == 1
+    finally:
+        finish.set()
+        if client is not None:
+            client.close()
+            with suppress(ConnectionResetError):
+                await client.wait_closed()
+        server.close()
+        await server.wait_closed()
+        await proxy.stop()
+        proxy.store.close()
 
 
 @pytest.mark.asyncio

@@ -462,6 +462,7 @@ export function ProxyTab({ methodFilterRequest }: { methodFilterRequest?: ProxyN
               if (filtersRef.current.bookmarkedOnly || filtersRef.current.annotationColor) void reload();
               return;
             case 'flow.request':
+            case 'flow.response_headers':
             case 'flow.response':
             case 'flow.error': {
               if (pausedRef.current) return;

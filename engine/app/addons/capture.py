@@ -18,6 +18,7 @@ from typing import Any, Callable
 
 from mitmproxy import http
 from mitmproxy import tcp
+from mitmproxy.net.http.http1 import expected_http_body_size
 
 from ..db.store import FlowRecord, FlowStore, RequestSnapshot
 from ..events import EventBroker
@@ -283,6 +284,12 @@ class _CaptureWriter:
             request_number = successful.get(item.record.id)
             if request_number is None:
                 continue
+            # Fast responses may finish before the first snapshot commits.
+            if (
+                item.event_type == "flow.response_headers"
+                and latest[item.record.id] is not item.record
+            ):
+                continue
             item.record.request_number = request_number
             try:
                 item.loop.call_soon_threadsafe(
@@ -319,7 +326,7 @@ def _socket_ip(value: Any) -> str | None:
     return None
 
 
-def flow_to_record(flow: http.HTTPFlow) -> FlowRecord:
+def flow_to_record(flow: http.HTTPFlow, *, response_pending: bool = False) -> FlowRecord:
     """Convert a mitmproxy HTTP flow into a persistable record."""
     req = flow.request
     record = FlowRecord(
@@ -370,16 +377,18 @@ def flow_to_record(flow: http.HTTPFlow) -> FlowRecord:
             record.modified = True
     resp = flow.response
     if resp is not None:
-        body = resp.raw_content or b""
         record.status_code = resp.status_code
-        record.reason = resp.reason
-        record.response_headers = [(k, v) for k, v in resp.headers.items(multi=True)]
-        record.response_body = body
-        record.response_size = len(body)
-        record.response_mime = resp.headers.get("content-type")
-        record.completed_at = resp.timestamp_end
-        if req.timestamp_start and resp.timestamp_end:
-            record.duration_ms = (resp.timestamp_end - req.timestamp_start) * 1000
+        # The response hook still has to apply header and body edits.
+        if not response_pending:
+            body = resp.raw_content or b""
+            record.reason = resp.reason
+            record.response_headers = [(k, v) for k, v in resp.headers.items(multi=True)]
+            record.response_body = body
+            record.response_size = len(body)
+            record.response_mime = resp.headers.get("content-type")
+            record.completed_at = resp.timestamp_end
+            if req.timestamp_start and resp.timestamp_end:
+                record.duration_ms = (resp.timestamp_end - req.timestamp_start) * 1000
     if flow.error is not None:
         record.error = flow.error.msg
     return record
@@ -477,6 +486,23 @@ class CaptureAddon:
         """Persist an Intercept edit; mitmproxy does not repeat request()."""
         self._save(flow, "flow.request")
 
+    def responseheaders(self, flow: http.HTTPFlow) -> None:
+        response = flow.response
+        # The request hook applies edits and scope checks after upload. Wait
+        # for it if the server responds before the request body has arrived.
+        if (
+            response is None
+            or response.raw_content is not None
+            or flow.request.timestamp_end is None
+        ):
+            return
+        try:
+            if expected_http_body_size(flow.request, response) == 0:
+                return
+        except ValueError:
+            return
+        self._save(flow, "flow.response_headers", response_pending=True)
+
     def response(self, flow: http.HTTPFlow) -> None:
         self._save(flow, "flow.response")
 
@@ -535,11 +561,13 @@ class CaptureAddon:
         return self._writer.status()
 
     # --- internals --------------------------------------------------------
-    def _save(self, flow: http.HTTPFlow, event_type: str) -> None:
+    def _save(self, flow: http.HTTPFlow, event_type: str, *, response_pending: bool = False) -> None:
         if not self.in_scope(flow):
             return
         try:
-            record = self.store.prepare_capture_record(flow_to_record(flow))
+            record = self.store.prepare_capture_record(
+                flow_to_record(flow, response_pending=response_pending)
+            )
         except Exception:  # pragma: no cover - defensive
             logger.exception("failed to convert flow %s", flow.id)
             return

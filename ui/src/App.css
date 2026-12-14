@@ -2074,6 +2074,11 @@ table.resizable-table th.column-drop-after {
   text-overflow: ellipsis;
 }
 
+.flow-table .flow-downloading {
+  font-family: var(--font-ui);
+  color: var(--muted);
+}
+
 .flow-table tbody tr:nth-child(even) {
   background: var(--bg-row);
 }
