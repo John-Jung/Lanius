@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { compareTexts, type CompareResult } from './diffModel';
 
+const FULL = { collapseEqualOver: Infinity };
+
 /** Rebuild both texts from the blocks (byte mode keeps every character). */
 function rebuild(result: CompareResult): [string, string] {
   let left = '';
@@ -73,7 +75,7 @@ describe('compareTexts', () => {
       const make = () => Array.from({ length: Math.floor(next() * 40) }, () => alphabet[Math.floor(next() * alphabet.length)]).join('');
       const left = make();
       const right = make();
-      const result = compareTexts(left, right, 'byte');
+      const result = compareTexts(left, right, 'byte', FULL);
       expect(rebuild(result)).toEqual([left, right]);
       expect(result.unchanged).toBe(lcsLength(Array.from(left), Array.from(right)));
       expect(result.added).toBe(right.length - result.unchanged);
@@ -85,7 +87,7 @@ describe('compareTexts', () => {
     const left = Array.from({ length: 50_000 }, (_, i) => `{"id":${i},"name":"user${i}"}`).join(',');
     const right = left.replace('"user123"', '"admin"').replace('"id":40000', '"id":4e4');
     const started = performance.now();
-    const result = compareTexts(left, right, 'byte');
+    const result = compareTexts(left, right, 'byte', FULL);
     expect(performance.now() - started).toBeLessThan(1500);
     expect(result.simplified).toBe(false);
     expect(rebuild(result)).toEqual([left, right]);
@@ -102,9 +104,52 @@ describe('compareTexts', () => {
     const left = make();
     const right = make();
     const started = performance.now();
-    const result = compareTexts(left, right, 'byte', 50);
+    const result = compareTexts(left, right, 'byte', { budgetMs: 50, collapseEqualOver: Infinity, chunkAbove: Infinity });
     expect(performance.now() - started).toBeLessThan(2000);
     expect(result.simplified).toBe(true);
     expect(rebuild(result)).toEqual([left, right]);
+  });
+
+  it('compares large texts by chunks first and still rebuilds them exactly', () => {
+    const next = random(11);
+    for (let round = 0; round < 200; round++) {
+      const alphabet = 'ab,{}>\n'.slice(0, 2 + Math.floor(next() * 6));
+      const make = () => Array.from({ length: Math.floor(next() * 300) }, () => alphabet[Math.floor(next() * alphabet.length)]).join('');
+      const left = make();
+      const right = next() < 0.5 ? make() : left.slice(0, 100) + 'X' + left.slice(101);
+      const result = compareTexts(left, right, 'byte', { chunkAbove: 0, collapseEqualOver: Infinity });
+      expect(rebuild(result)).toEqual([left, right]);
+      expect(result.unchanged + result.removed).toBe(left.length);
+      expect(result.unchanged + result.added).toBe(right.length);
+    }
+  });
+
+  it('keeps chunk-level changes around characters outside the BMP', () => {
+    const left = 'a,b,' + '😀'.repeat(3) + ',c';
+    const right = 'a,b,' + '😃'.repeat(3) + ',c';
+    const result = compareTexts(left, right, 'byte', { chunkAbove: 0, collapseEqualOver: Infinity });
+    expect(rebuild(result)).toEqual([left, right]);
+  });
+
+  it('shortens long unchanged stretches instead of returning them whole', () => {
+    const middle = 'x'.repeat(10_000);
+    const result = compareTexts(`a${middle}b`, `c${middle}d`, 'byte');
+    const equal = result.blocks.find((block) => block.tag === 'equal')!;
+    expect(equal.omitted).toBe(8_000);
+    expect(equal.left).toHaveLength(2_000);
+    expect(result.unchanged).toBe(10_000);
+  });
+
+  it('finishes a 20 MB minified pair within a few seconds', () => {
+    const unit = '{"id":12345,"name":"user","tags":["a","b"]},';
+    const left = unit.repeat(Math.ceil(10_000_000 / unit.length));
+    const chars = left.split('');
+    for (let i = 0; i < 20; i++) chars[Math.floor((i + 0.5) * left.length / 20)] = 'X';
+    const right = chars.join('');
+    const started = performance.now();
+    const result = compareTexts(left, right, 'byte');
+    expect(performance.now() - started).toBeLessThan(4000);
+    expect(result.removed).toBeLessThanOrEqual(20);
+    expect(result.added).toBeLessThanOrEqual(20);
   });
 });

@@ -1,5 +1,5 @@
 /** Decoder + Diff tabs rendered against a mocked engine. */
-import {cleanup, screen, waitFor } from '@testing-library/react';
+import {cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { renderWithI18n as render, t } from '../test-utils';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -155,6 +155,28 @@ describe('DiffTab', () => {
     await screen.findByTestId('diff');
     expect(document.querySelectorAll('.diff-replace')).toHaveLength(1);
     expect(document.querySelectorAll('.diff-insert')).toHaveLength(1);
+  });
+
+  it('shows a long unchanged stretch shortened, with its length', async () => {
+    const user = userEvent.setup();
+    render(<DiffTab />);
+    const middle = 'x'.repeat(10_000);
+    fireEvent.change(screen.getByLabelText(t('diff.left')), { target: { value: `a${middle}b` } });
+    fireEvent.change(screen.getByLabelText(t('diff.right')), { target: { value: `c${middle}d` } });
+    await user.selectOptions(screen.getByLabelText(t('diff.mode')), 'byte');
+    await user.click(screen.getByRole('button', { name: t('diff.compare') }));
+    const diff = await screen.findByTestId('diff');
+    expect(diff.textContent).toContain(t('diff.omitted', { count: (8_000).toLocaleString() }));
+    expect(diff.textContent!.length).toBeLessThan(3_000);
+  });
+
+  it('refuses texts too large to compare before starting', async () => {
+    const user = userEvent.setup();
+    render(<DiffTab />);
+    fireEvent.change(screen.getByLabelText(t('diff.left')), { target: { value: 'x'.repeat(20_000_001) } });
+    await user.click(screen.getByRole('button', { name: t('diff.compare') }));
+    expect(await screen.findByText(t('diff.tooLarge', { limit: (20_000_000).toLocaleString() }))).toBeTruthy();
+    expect(screen.queryByTestId('diff')).toBeNull();
   });
 
   it('compares bytes locally and shows them without added spaces', async () => {

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useT } from '../i18n';
 import { Split } from '../components/Split';
 import { UndoableTextarea } from '../components/UndoableText';
-import { compareTexts, type CompareMode, type CompareResult } from './diffModel';
+import { compareTexts, MAX_COMPARE_CHARS, type CompareMode, type CompareResult } from './diffModel';
 
 export function DiffTab() {
   const t = useT();
@@ -21,6 +21,14 @@ export function DiffTab() {
 
   const run = () => {
     task.current?.cancel();
+    if (Math.max(left.length, right.length) > MAX_COMPARE_CHARS) {
+      // Copying tens of megabytes into a worker and back is itself the cost.
+      task.current = null;
+      setBusy(false);
+      setResult(null);
+      setError(t('diff.tooLarge', { limit: MAX_COMPARE_CHARS.toLocaleString() }));
+      return;
+    }
     setBusy(true);
     setError(null);
     const finish = (next: CompareResult | null, failure: string | null) => {
@@ -107,7 +115,9 @@ export function DiffTab() {
         <div className="diff mono" data-testid="diff">
           {result.blocks.map((block, index) => (
             <span key={index} className={`diff-${block.tag}`}>
-              {block.tag === 'insert'
+              {block.omitted
+                ? `${block.left.slice(0, block.left.length / 2)} ${t('diff.omitted', { count: block.omitted.toLocaleString() })} ${block.left.slice(block.left.length / 2)}`
+                : block.tag === 'insert'
                 ? block.right
                 : block.tag === 'replace'
                   ? `${block.left}\u2192${block.right}`
