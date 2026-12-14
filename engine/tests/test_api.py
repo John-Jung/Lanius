@@ -94,6 +94,21 @@ def test_prepare_stop_ends_traffic_then_saves_captures(client) -> None:
     assert order == ["fuzzer", "replay", "listeners", "save"]
 
 
+def test_prepare_stop_stops_the_upstream_helper_process(client) -> None:
+    """An exit does not take the GOST helper with it, so it is stopped here."""
+    engine = client.app.state.engine
+    stopped: list[bool] = []
+
+    class Bridge:
+        async def stop(self) -> None:
+            stopped.append(True)
+
+    engine._upstream_bridge = Bridge()
+    assert client.post("/api/prepare-stop").status_code == 200
+    assert stopped == [True]
+    assert engine._upstream_bridge is None
+
+
 def test_prepare_stop_closes_the_proxy_listener(client) -> None:
     port = client.get("/api/status").json()["proxy"]["port"]
     with socket.create_connection(("127.0.0.1", port), timeout=2):

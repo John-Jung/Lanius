@@ -1521,6 +1521,11 @@ class ProxyEngine:
         # Closes the listening sockets and the browser's live (keep-alive)
         # connections, so no capture can arrive after the save below.
         await self._stop_listeners()
+        # The GOST upstream helper is a separate process that an exit would
+        # leave behind (the watchdog exits without a process-group kill).
+        if self._upstream_bridge is not None:
+            await self._upstream_bridge.stop()
+            self._upstream_bridge = None
         await self.capture.persist_pending()
 
     async def _stop_listeners(self) -> None:
