@@ -1456,6 +1456,8 @@ const en = {
   'diff.right': 'right text',
   'diff.leftPlaceholder': 'Left',
   'diff.rightPlaceholder': 'Right',
+  'diff.comparing': 'Comparing...',
+  'diff.simplified': 'Too different to compare in full detail; some changed parts are shown as whole blocks.',
 
   // --- logger ---
   'logger.filter': 'log filter',
@@ -3204,6 +3206,8 @@ const ko: Catalogue = {
   'diff.right': 'right text',
   'diff.leftPlaceholder': '왼쪽',
   'diff.rightPlaceholder': '오른쪽',
+  'diff.comparing': '비교 중...',
+  'diff.simplified': '차이가 너무 커서 일부 바뀐 부분은 큰 덩어리로 표시했습니다.',
 
   'logger.filter': 'log filter',
   'logger.filterPlaceholder': '이벤트 필터',

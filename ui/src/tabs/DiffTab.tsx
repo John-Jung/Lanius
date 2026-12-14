@@ -1,33 +1,54 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
-import { compareTexts, type CompareBlock } from '../api/client';
 import { useT } from '../i18n';
 import { Split } from '../components/Split';
 import { UndoableTextarea } from '../components/UndoableText';
-
-interface Result {
-  blocks: CompareBlock[];
-  added: number;
-  removed: number;
-  similarity: number;
-  identical: boolean;
-}
+import { compareTexts, type CompareMode, type CompareResult } from './diffModel';
 
 export function DiffTab() {
   const t = useT();
   const [left, setLeft] = useState('');
   const [right, setRight] = useState('');
-  const [mode, setMode] = useState<'word' | 'byte'>('word');
-  const [result, setResult] = useState<Result | null>(null);
+  const [mode, setMode] = useState<CompareMode>('word');
+  const [result, setResult] = useState<CompareResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // The comparison runs in a worker, never in the engine: a big or very
+  // different pair used to hold the engine's event loop, and with it the
+  // proxy, for minutes. A new comparison replaces the one still running.
+  const task = useRef<{ cancel: () => void } | null>(null);
+  useEffect(() => () => task.current?.cancel(), []);
 
-  const run = async () => {
-    try {
-      setResult(await compareTexts(left, right, mode));
-      setError(null);
-    } catch (err) {
-      setError((err as Error).message);
+  const run = () => {
+    task.current?.cancel();
+    setBusy(true);
+    setError(null);
+    const finish = (next: CompareResult | null, failure: string | null) => {
+      task.current = null;
+      setBusy(false);
+      setResult(next);
+      setError(failure);
+    };
+    if (typeof Worker === 'undefined') {
+      // Worker-less test/embedded environments still yield first.
+      const timer = setTimeout(() => {
+        try { finish(compareTexts(left, right, mode), null); } catch (err) { finish(null, (err as Error).message); }
+      }, 0);
+      task.current = { cancel: () => clearTimeout(timer) };
+      return;
     }
+    const worker = new Worker(new URL('./diff.worker.ts', import.meta.url), { type: 'module' });
+    task.current = { cancel: () => worker.terminate() };
+    worker.onmessage = (event: MessageEvent<CompareResult>) => {
+      worker.terminate();
+      finish(event.data, null);
+    };
+    worker.onerror = (event) => {
+      event.preventDefault();
+      worker.terminate();
+      finish(null, event.message || 'comparison failed');
+    };
+    worker.postMessage({ left, right, mode });
   };
 
   return (
@@ -36,15 +57,16 @@ export function DiffTab() {
         <select
           aria-label={t('diff.mode')}
           value={mode}
-          onChange={(e) => setMode(e.target.value as 'word' | 'byte')}
+          onChange={(e) => setMode(e.target.value as CompareMode)}
         >
           <option value="word">{t('diff.word')}</option>
           <option value="byte">{t('diff.byte')}</option>
         </select>
-        <button className="send" onClick={() => void run()}>
+        <button className="send" onClick={run}>
           {t('diff.compare')}
         </button>
-        {result && (
+        {busy && <span className="muted" role="status">{t('diff.comparing')}</span>}
+        {!busy && result && (
           <span className="muted mono">
             {result.identical
               ? t('diff.identical')
@@ -57,6 +79,7 @@ export function DiffTab() {
         )}
       </div>
       {error && <div className="banner error">{error}</div>}
+      {!busy && result?.simplified && <div className="banner">{t('diff.simplified')}</div>}
 
       <Split
         direction="horizontal"
@@ -88,7 +111,9 @@ export function DiffTab() {
                 ? block.right
                 : block.tag === 'replace'
                   ? `${block.left}\u2192${block.right}`
-                  : block.left}{' '}
+                  : block.left}
+              {/* Words were split on whitespace; characters keep their own. */}
+              {result.mode === 'word' ? ' ' : ''}
             </span>
           ))}
         </div>
