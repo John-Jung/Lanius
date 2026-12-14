@@ -365,6 +365,16 @@ class FuzzerAddon:
         if self.broker is not None:
             self.broker.publish(event, data)
 
+    def _publish_result(self, run: FuzzRun, result: RunResult) -> None:
+        # ``completed`` counts results in publish order, so a subscriber
+        # that has seen fewer results than this knows it missed some (a
+        # slow stream drops its oldest events) and reads the run again.
+        self._publish("fuzzer.result", {
+            "run_id": run.id,
+            "result": result.as_dict(),
+            "completed": run.completed_count,
+        })
+
     def plan(
         self,
         *,
@@ -500,15 +510,12 @@ class FuzzerAddon:
                 except asyncio.CancelledError:
                     # The shielded write finished before cancellation exits.
                     run.completed_count += 1
-                    self._publish("fuzzer.result", {"run_id": run.id, "result": result.as_dict()})
+                    self._publish_result(run, result)
                     raise
             else:
                 run.results.append(result)
             run.completed_count += 1
-            self._publish(
-                "fuzzer.result",
-                {"run_id": run.id, "result": result.as_dict()},
-            )
+            self._publish_result(run, result)
 
         try:
             # Fed through a queue rather than scheduled all at once: a

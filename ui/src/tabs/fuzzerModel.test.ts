@@ -10,6 +10,7 @@ import {
   estimateRequests,
   getRunProgress,
   markOutliers,
+  mergeResults,
   parsePayloads,
   requiredSets,
   templateFromFlow,
@@ -206,5 +207,37 @@ describe('markOutliers', () => {
 
   it('needs at least three results', () => {
     expect(markOutliers([result(0, 1), result(1, 9)]).size).toBe(0);
+  });
+});
+
+describe('mergeResults', () => {
+  const result = (index: number, length = 10): RunResult => ({
+    index, payloads: [`p${index}`], status_code: 200, length,
+    duration_ms: 1, error: null, flow_id: `f${index}`,
+  });
+
+  it('appends results that arrive in order', () => {
+    const merged = mergeResults([result(0), result(1)], [result(2), result(3)]);
+    expect(merged.map((r) => r.index)).toEqual([0, 1, 2, 3]);
+  });
+
+  it('keeps index order when results complete out of order', () => {
+    const merged = mergeResults([result(0), result(3)], [result(2), result(1), result(5)]);
+    expect(merged.map((r) => r.index)).toEqual([0, 1, 2, 3, 5]);
+  });
+
+  it('ignores results it already has, including duplicates in one batch', () => {
+    const existing = [result(0), result(1)];
+    expect(mergeResults(existing, [result(1)])).toBe(existing);
+    expect(mergeResults(existing, []).map((r) => r.index)).toEqual([0, 1]);
+    expect(mergeResults([], [result(4), result(4)]).map((r) => r.index)).toEqual([4]);
+  });
+
+  it('keeps live results that a slower full read does not have yet', () => {
+    const live = [result(0), result(1), result(2)];
+    const staleRead = [result(0), result(1, 99)];
+    const merged = mergeResults(staleRead, live);
+    expect(merged.map((r) => r.index)).toEqual([0, 1, 2]);
+    expect(merged[1].length).toBe(99); // what the read had wins for a shared index
   });
 });

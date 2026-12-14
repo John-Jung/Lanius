@@ -45,6 +45,15 @@ It creates a temporary project database, measures its upgrade and common
 queries, then removes it. It does not measure proxy network throughput or UI
 frame rate.
 
+To compare how a client follows a running Fuzzer run (reading the whole run
+per result, or merging results from the event stream):
+
+```bash
+engine/.venv/bin/python scripts/benchmark_fuzzer_results.py --requests 3000
+```
+
+It runs a real engine and a target on 127.0.0.1 and removes its data on exit.
+
 ## Releasing with the in-app updater
 
 Signed builds can install themselves: Settings, About offers **Install and

@@ -20,6 +20,7 @@ import {
   estimateRequestsFromCounts,
   getRunProgress,
   markOutliers,
+  mergeResults,
   parsePayloads,
   requiredSets,
 } from './fuzzerModel';
@@ -53,6 +54,10 @@ import { EditableTabTitle } from '../components/EditableTabTitle';
 import { useTabDragReorder } from '../components/useTabDragReorder';
 
 const PAYLOAD_MARKERS = /\{\{[\s\S]*?\}\}/g;
+// How long live Fuzzer results are gathered before one render.
+const RESULT_FLUSH_MS = 100;
+// At most one full read of a run this often when live events were lost.
+const RESYNC_MIN_MS = 2000;
 
 export function FuzzerTab() {
   const t = useT();
@@ -192,25 +197,105 @@ function FuzzerPane({ draft }: { draft: FuzzerDraft }) {
     });
   }, [needed]);
 
+  // Every result index seen for the open run, live or read. The engine
+  // numbers results in publish order, so fewer seen than its count means
+  // the stream dropped events (it drops the oldest when a client lags).
+  const seenRef = useRef<{ id: string; indexes: Set<number> } | null>(null);
+  const noteSeen = (id: string, results: readonly RunResult[]): number => {
+    let seen = seenRef.current;
+    if (seen?.id !== id) {
+      seen = { id, indexes: new Set() };
+      seenRef.current = seen;
+    }
+    for (const result of results) seen.indexes.add(result.index);
+    return seen.indexes.size;
+  };
+
   const refresh = useCallback(async (id: string) => {
     const version = ++refreshVersionRef.current;
     try {
       const next = await getRun(id);
-      if (runIdRef.current === id && refreshVersionRef.current === version) setRun(next);
+      if (runIdRef.current !== id || refreshVersionRef.current !== version) return;
+      noteSeen(id, next.results);
+      // Results that arrived live while this read was in flight are kept.
+      setRun((prev) => {
+        if (!prev || prev.id !== next.id) return next;
+        const results = mergeResults(next.results, prev.results);
+        return { ...next, results, completed: Math.max(next.completed, results.length) };
+      });
     } catch {
       /* run may not exist yet */
     }
   }, []);
 
+  // Live results are taken from their events and applied in small batches.
+  // Reading the whole run for every result made a run of n requests cost
+  // O(n^2) in transfer and rendering. A full read now only happens when a
+  // run is opened, finishes, or the stream reconnects (events may be lost).
+  const pendingResultsRef = useRef<{ id: string; results: RunResult[] } | null>(null);
+  const resultFlushRef = useRef<number | null>(null);
+  const applyPendingResults = useCallback(() => {
+    if (resultFlushRef.current !== null) {
+      window.clearTimeout(resultFlushRef.current);
+      resultFlushRef.current = null;
+    }
+    const pending = pendingResultsRef.current;
+    pendingResultsRef.current = null;
+    if (!pending) return;
+    setRun((prev) => {
+      if (!prev || prev.id !== pending.id) return prev;
+      const results = mergeResults(prev.results, pending.results);
+      if (results === prev.results) return prev;
+      return { ...prev, results, completed: Math.max(prev.completed, results.length) };
+    });
+  }, []);
+  const discardPendingResults = useCallback(() => {
+    if (resultFlushRef.current !== null) {
+      window.clearTimeout(resultFlushRef.current);
+      resultFlushRef.current = null;
+    }
+    pendingResultsRef.current = null;
+  }, []);
+  const resyncRef = useRef<{ timer: number | null; last: number }>({ timer: null, last: 0 });
+  const scheduleResync = useCallback((id: string) => {
+    const resync = resyncRef.current;
+    if (resync.timer !== null) return;
+    const wait = Math.max(0, resync.last + RESYNC_MIN_MS - Date.now());
+    resync.timer = window.setTimeout(() => {
+      resync.timer = null;
+      resync.last = Date.now();
+      if (runIdRef.current === id) void refresh(id);
+    }, wait);
+  }, [refresh]);
+  useEffect(() => () => {
+    if (resyncRef.current.timer !== null) window.clearTimeout(resyncRef.current.timer);
+  }, []);
+
+  const queueResult = useCallback((id: string, result: RunResult, completed?: number) => {
+    const seen = noteSeen(id, [result]);
+    if (completed !== undefined && completed > seen) scheduleResync(id);
+    let pending = pendingResultsRef.current;
+    if (pending?.id !== id) {
+      pending = { id, results: [] };
+      pendingResultsRef.current = pending;
+    }
+    pending.results.push(result);
+    if (resultFlushRef.current === null) {
+      resultFlushRef.current = window.setTimeout(applyPendingResults, RESULT_FLUSH_MS);
+    }
+  }, [applyPendingResults, scheduleResync]);
+  useEffect(() => discardPendingResults, [discardPendingResults]);
+
   useEffect(() => {
     if (runIdRef.current !== draft.runId) {
       runIdRef.current = draft.runId;
       refreshVersionRef.current += 1;
+      discardPendingResults();
       setRun(null);
       setSelectedResultIndex(null);
     }
     if (runIdRef.current) void refresh(runIdRef.current);
-  }, [draft.runId, refresh]);
+  }, [draft.runId, refresh, discardPendingResults]);
 
   useEffect(
     () =>
@@ -228,10 +313,15 @@ function FuzzerPane({ draft }: { draft: FuzzerDraft }) {
           const id = event.type === 'fuzzer.result' ? event.data.run_id : event.data.id;
           if (id !== runIdRef.current) return;
           if (!id) return;
+          if (event.type === 'fuzzer.result') {
+            queueResult(id, event.data.result, event.data.completed);
+            return;
+          }
+          applyPendingResults();
           void refresh(id);
         },
       }),
-    [refresh],
+    [refresh, queueResult, applyPendingResults],
   );
 
   // Right-clicking the template is the natural way to mark a payload
