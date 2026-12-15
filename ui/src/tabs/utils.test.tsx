@@ -1,5 +1,6 @@
 /** Decoder + Diff tabs rendered against a mocked engine. */
-import {cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { Activity } from 'react';
+import {act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { renderWithI18n as render, t } from '../test-utils';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -168,6 +169,23 @@ describe('DiffTab', () => {
     const diff = await screen.findByTestId('diff');
     expect(diff.textContent).toContain(t('diff.omitted', { count: (8_000).toLocaleString() }));
     expect(diff.textContent!.length).toBeLessThan(3_000);
+  });
+
+  it('ends the busy state when the tab is left mid-comparison', async () => {
+    const tab = (visible: boolean) => <Activity mode={visible ? 'visible' : 'hidden'}><DiffTab /></Activity>;
+    const { rerender } = render(tab(true));
+    fireEvent.change(screen.getByLabelText(t('diff.left')), { target: { value: 'a b' } });
+    fireEvent.change(screen.getByLabelText(t('diff.right')), { target: { value: 'a c' } });
+    // Leave the tab before the comparison reports; leaving stops it.
+    act(() => {
+      fireEvent.click(screen.getByRole('button', { name: t('diff.compare') }));
+      rerender(tab(false));
+    });
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    act(() => rerender(tab(true)));
+    expect(screen.queryByText(t('diff.comparing'))).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: t('diff.compare') }));
+    expect(await screen.findByTestId('diff')).toBeTruthy();
   });
 
   it('refuses texts too large to compare before starting', async () => {

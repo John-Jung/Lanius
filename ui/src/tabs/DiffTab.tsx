@@ -17,13 +17,24 @@ export function DiffTab() {
   // different pair used to hold the engine's event loop, and with it the
   // proxy, for minutes. A new comparison replaces the one still running.
   const task = useRef<{ cancel: () => void } | null>(null);
-  useEffect(() => () => task.current?.cancel(), []);
+  // Only the latest comparison may report; a stopped one never does.
+  const generation = useRef(0);
+  const stop = () => {
+    generation.current += 1;
+    task.current?.cancel();
+    task.current = null;
+  };
+  // Leaving the tab hides it (Activity) and runs this cleanup while state
+  // is kept, so the busy state has to end with the comparison.
+  useEffect(() => () => {
+    stop();
+    setBusy(false);
+  }, []);
 
   const run = () => {
-    task.current?.cancel();
+    stop();
     if (Math.max(left.length, right.length) > MAX_COMPARE_CHARS) {
       // Copying tens of megabytes into a worker and back is itself the cost.
-      task.current = null;
       setBusy(false);
       setResult(null);
       setError(t('diff.tooLarge', { limit: MAX_COMPARE_CHARS.toLocaleString() }));
@@ -31,7 +42,9 @@ export function DiffTab() {
     }
     setBusy(true);
     setError(null);
+    const current = generation.current;
     const finish = (next: CompareResult | null, failure: string | null) => {
+      if (generation.current !== current) return;
       task.current = null;
       setBusy(false);
       setResult(next);
@@ -45,7 +58,13 @@ export function DiffTab() {
       task.current = { cancel: () => clearTimeout(timer) };
       return;
     }
-    const worker = new Worker(new URL('./diff.worker.ts', import.meta.url), { type: 'module' });
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL('./diff.worker.ts', import.meta.url), { type: 'module' });
+    } catch (err) {
+      finish(null, (err as Error).message || t('diff.failed'));
+      return;
+    }
     task.current = { cancel: () => worker.terminate() };
     worker.onmessage = (event: MessageEvent<CompareResult>) => {
       worker.terminate();
@@ -54,7 +73,7 @@ export function DiffTab() {
     worker.onerror = (event) => {
       event.preventDefault();
       worker.terminate();
-      finish(null, event.message || 'comparison failed');
+      finish(null, event.message || t('diff.failed'));
     };
     worker.postMessage({ left, right, mode });
   };
