@@ -319,6 +319,44 @@ describe('FuzzerTab', () => {
     await waitFor(() => expect(reads()).toBe(before + 1));
   });
 
+  it('keeps live results that arrive before the first read of a run', async () => {
+    status = 'running';
+    const originalFetch = fetch;
+    const pending: Array<(response: Response) => void> = [];
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/api/fuzzer/runs/atk1')) {
+        return new Promise<Response>((resolve) => pending.push(resolve));
+      }
+      return originalFetch(input, init);
+    }));
+    const run = {
+      id: 'atk1', mode: 'single_position', url: 'http://app.test',
+      status: 'running', total: 10, completed: results.length, started_at: 1,
+      finished_at: null, error: null, template: 'GET / HTTP/1.1\n\n',
+      payload_sets: [['wrong']], speed: { concurrency: 5, delay: 0 },
+      results,
+    };
+    render(<FuzzerTab />);
+    // Open a run that is already running: the pane has no run until its own read lands.
+    await userEvent.selectOptions(await screen.findByLabelText(t('fuzzer.history')), 'atk1');
+    await waitFor(() => expect(pending).toHaveLength(1));
+    pending.shift()!(jsonResponse(run));
+    await waitFor(() => expect(pending.length).toBeGreaterThan(0));
+    // Published after the read's query ran, delivered before its response.
+    const result: RunResult = {
+      index: 3, payloads: ['early-live'], status_code: 200, length: 1,
+      duration_ms: 1, error: null, flow_id: null,
+    };
+    for (const socket of MockSocket.instances) socket.onmessage?.({ data: JSON.stringify({
+      type: 'fuzzer.result', data: { run_id: 'atk1', result, completed: 4 },
+    }) });
+    // Let the live batch flush while there is still no run to merge into.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    for (const resolve of pending) resolve(jsonResponse(run));
+    await screen.findByText('early-live');
+    expect(screen.getByText('letmein')).toBeTruthy();
+  });
+
   it('keeps the newest run response when older refreshes finish later', async () => {
     render(<FuzzerTab />);
     await userEvent.click(screen.getByRole('button', { name: t('fuzzer.start') }));

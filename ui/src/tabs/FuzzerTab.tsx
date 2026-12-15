@@ -211,16 +211,25 @@ function FuzzerPane({ draft }: { draft: FuzzerDraft }) {
     return seen.indexes.size;
   };
 
+  const pendingResultsRef = useRef<{ id: string; results: RunResult[] } | null>(null);
+  // The run whose first read has landed; live results wait for it.
+  const loadedRunIdRef = useRef<string | null>(null);
+
   const refresh = useCallback(async (id: string) => {
     const version = ++refreshVersionRef.current;
     try {
       const next = await getRun(id);
       if (runIdRef.current !== id || refreshVersionRef.current !== version) return;
       noteSeen(id, next.results);
-      // Results that arrived live while this read was in flight are kept.
+      // Results that arrived live while this read was in flight are kept,
+      // including those held back before the run's first read landed.
+      const pending = pendingResultsRef.current?.id === id ? pendingResultsRef.current.results : [];
+      if (pending.length) pendingResultsRef.current = null;
+      loadedRunIdRef.current = id;
       setRun((prev) => {
-        if (!prev || prev.id !== next.id) return next;
-        const results = mergeResults(next.results, prev.results);
+        const live = prev?.id === next.id ? mergeResults(prev.results, pending) : pending;
+        const results = mergeResults(next.results, live);
+        if (results === next.results) return next;
         return { ...next, results, completed: Math.max(next.completed, results.length) };
       });
     } catch {
@@ -232,7 +241,6 @@ function FuzzerPane({ draft }: { draft: FuzzerDraft }) {
   // Reading the whole run for every result made a run of n requests cost
   // O(n^2) in transfer and rendering. A full read now only happens when a
   // run is opened, finishes, or the stream reconnects (events may be lost).
-  const pendingResultsRef = useRef<{ id: string; results: RunResult[] } | null>(null);
   const resultFlushRef = useRef<number | null>(null);
   const applyPendingResults = useCallback(() => {
     if (resultFlushRef.current !== null) {
@@ -240,8 +248,12 @@ function FuzzerPane({ draft }: { draft: FuzzerDraft }) {
       resultFlushRef.current = null;
     }
     const pending = pendingResultsRef.current;
-    pendingResultsRef.current = null;
     if (!pending) return;
+    // Until the run's first read lands there is nothing to merge into;
+    // keep the results for that read instead of dropping them, since they
+    // already count as seen and would not trigger a resync.
+    if (loadedRunIdRef.current !== pending.id) return;
+    pendingResultsRef.current = null;
     setRun((prev) => {
       if (!prev || prev.id !== pending.id) return prev;
       const results = mergeResults(prev.results, pending.results);
@@ -290,6 +302,7 @@ function FuzzerPane({ draft }: { draft: FuzzerDraft }) {
     if (runIdRef.current !== draft.runId) {
       runIdRef.current = draft.runId;
       refreshVersionRef.current += 1;
+      loadedRunIdRef.current = null;
       discardPendingResults();
       setRun(null);
       setSelectedResultIndex(null);
