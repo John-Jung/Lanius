@@ -553,6 +553,19 @@ class CaptureAddon:
         """Make all captures accepted so far durable without stopping."""
         await asyncio.to_thread(self._writer.flush)
 
+    async def persist_pending(self) -> None:
+        """Make everything captured so far durable, open streams included.
+
+        This is what a hard stop would otherwise lose: queued captures and
+        the bytes of raw TCP streams whose periodic save is still pending.
+        Must run on the engine's event loop, which owns those timers;
+        mitmproxy and the API share that one loop.
+        """
+        for handle, flow in list(self._tcp_flushes.values()):
+            handle.cancel()
+            self._flush_tcp(flow)
+        await asyncio.to_thread(self._writer.flush)
+
     async def clear_history(self) -> None:
         """Delete durable and queued captures as one writer barrier."""
         await asyncio.to_thread(self._writer.run_after_flush, self.store.clear)

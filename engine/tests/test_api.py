@@ -69,6 +69,84 @@ def seed(client, flow_id: str, **kwargs) -> None:
     client.app.state.store.upsert(FlowRecord(**base))
 
 
+def test_prepare_stop_ends_traffic_then_saves_captures(client) -> None:
+    engine = client.app.state.engine
+    order: list[str] = []
+    steps = (
+        ("fuzzer", engine.fuzzer, "stop_all"),
+        ("replay", engine.replay, "cancel_active"),
+        ("listeners", engine, "_stop_listeners"),
+        ("save", engine.capture, "persist_pending"),
+    )
+    for name, owner, attribute in steps:
+        method = getattr(owner, attribute)
+
+        async def step(*args, _name=name, _method=method, **kwargs):
+            order.append(_name)
+            return await _method(*args, **kwargs)
+
+        setattr(owner, attribute, step)
+
+    response = client.post("/api/prepare-stop")
+    assert response.status_code == 200
+    assert response.json() == {"ready": True}
+    # Nothing may be captured after the save, so traffic ends first.
+    assert order == ["fuzzer", "replay", "listeners", "save"]
+
+
+def test_prepare_stop_stops_the_upstream_helper_process(client) -> None:
+    """An exit does not take the GOST helper with it, so it is stopped here."""
+    engine = client.app.state.engine
+    stopped: list[bool] = []
+
+    class Bridge:
+        async def stop(self) -> None:
+            stopped.append(True)
+
+    engine._upstream_bridge = Bridge()
+    assert client.post("/api/prepare-stop").status_code == 200
+    assert stopped == [True]
+    assert engine._upstream_bridge is None
+
+
+def test_prepare_stop_closes_the_proxy_listener(client) -> None:
+    port = client.get("/api/status").json()["proxy"]["port"]
+    with socket.create_connection(("127.0.0.1", port), timeout=2):
+        pass
+    assert client.post("/api/prepare-stop").status_code == 200
+    with pytest.raises(OSError):
+        socket.create_connection(("127.0.0.1", port), timeout=2).close()
+
+
+def test_prepare_stop_keeps_the_proxy_closed(client) -> None:
+    """Between the save and the kill, nothing may open the proxy or send again."""
+    engine = client.app.state.engine
+    port = client.get("/api/status").json()["proxy"]["port"]
+    assert client.post("/api/prepare-stop").status_code == 200
+    # A listener, protocol or scope change restarts the proxy like this.
+    async def restart() -> None:
+        await engine.stop()
+        await engine.start()
+
+    client.portal.call(restart)
+    with pytest.raises(OSError):
+        socket.create_connection(("127.0.0.1", port), timeout=2).close()
+    # Replay, and the Fuzzer through it, refuse new sends.
+    assert engine.replay.options is None
+
+
+def test_prepare_stop_refuses_foreign_sites(client) -> None:
+    calls: list[bool] = []
+
+    async def prepare_stop() -> None:
+        calls.append(True)
+
+    client.app.state.engine.prepare_stop = prepare_stop
+    response = client.post("/api/prepare-stop", headers={"Origin": "https://evil.example"})
+    assert response.status_code == 403
+    assert calls == []
+
+
 def test_status_reports_running_proxy(client) -> None:
     data = client.get("/api/status").json()
     assert data["proxy"]["running"] is True
