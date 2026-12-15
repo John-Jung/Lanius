@@ -351,6 +351,28 @@ def test_results_are_ordered_by_index(client, target) -> None:
     assert [r["index"] for r in done["results"]] == list(range(10))
 
 
+def test_result_events_count_results_in_publish_order(client, target) -> None:
+    """A subscriber that saw fewer results than ``completed`` missed some."""
+    broker = client.app.state.broker
+    seen: list[tuple[int, int]] = []
+    original = broker.publish
+
+    def record(event_type, data):
+        if event_type == "fuzzer.result":
+            seen.append((data["result"]["index"], data["completed"]))
+        return original(event_type, data)
+
+    broker.publish = record
+    template = f"GET /login?pw={OPEN}x{CLOSE} HTTP/1.1\nHost: t\n\n"
+    started = client.post(
+        "/api/fuzzer/runs",
+        json={"url": target, "template": template, "payload_sets": [[f"p{i}" for i in range(12)]], "concurrency": 4},
+    ).json()
+    wait_for(client, started["id"])
+    assert [completed for _index, completed in seen] == list(range(1, 13))
+    assert sorted(index for index, _completed in seen) == list(range(12))
+
+
 def test_run_is_listed_and_retrievable(client, target) -> None:
     started = client.post(
         "/api/fuzzer/runs",

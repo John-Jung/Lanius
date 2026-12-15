@@ -271,6 +271,92 @@ describe('FuzzerTab', () => {
     expect(reads()).toBe(before);
   });
 
+  it('shows live results from their events without reading the whole run', async () => {
+    render(<FuzzerTab />);
+    await userEvent.click(screen.getByRole('button', { name: t('fuzzer.start') }));
+    await screen.findByText('letmein');
+    const reads = () => vi.mocked(fetch).mock.calls.filter(([input]) => String(input).includes('/api/fuzzer/runs/atk1')).length;
+    const before = reads();
+    const live = (index: number, payload: string): RunResult => ({
+      index, payloads: [payload], status_code: 200, length: 20 + index,
+      duration_ms: 1, error: null, flow_id: `live${index}`,
+    });
+    // Out of order, and one repeated: shown once each, in index order.
+    for (const result of [live(3, 'third-live'), live(2, 'second-live'), live(3, 'third-live')]) {
+      for (const socket of MockSocket.instances) socket.onmessage?.({ data: JSON.stringify({
+        type: 'fuzzer.result', data: { run_id: 'atk1', result },
+      }) });
+    }
+    await screen.findByText('third-live');
+    expect(screen.getAllByText('third-live')).toHaveLength(1);
+    const rows = screen.getAllByRole('row').map((row) => row.textContent ?? '');
+    expect(rows.findIndex((text) => text.includes('second-live')))
+      .toBeLessThan(rows.findIndex((text) => text.includes('third-live')));
+    expect(reads()).toBe(before);
+  });
+
+  it('reads the run again only when live events were lost', async () => {
+    render(<FuzzerTab />);
+    await userEvent.click(screen.getByRole('button', { name: t('fuzzer.start') }));
+    await screen.findByText('letmein');
+    const reads = () => vi.mocked(fetch).mock.calls.filter(([input]) => String(input).endsWith('/api/fuzzer/runs/atk1')).length;
+    const send = (index: number, completed: number) => {
+      const result: RunResult = {
+        index, payloads: [`live${index}`], status_code: 200, length: 1,
+        duration_ms: 1, error: null, flow_id: null,
+      };
+      for (const socket of MockSocket.instances) socket.onmessage?.({ data: JSON.stringify({
+        type: 'fuzzer.result', data: { run_id: 'atk1', result, completed },
+      }) });
+    };
+    const before = reads();
+    // Results 0 to 2 came from the read; 3 is the fourth result published.
+    send(3, 4);
+    await screen.findByText('live3');
+    expect(reads()).toBe(before);
+    // The engine has published 6, this client has seen 5: one was dropped.
+    send(5, 6);
+    await waitFor(() => expect(reads()).toBe(before + 1));
+  });
+
+  it('keeps live results that arrive before the first read of a run', async () => {
+    status = 'running';
+    const originalFetch = fetch;
+    const pending: Array<(response: Response) => void> = [];
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/api/fuzzer/runs/atk1')) {
+        return new Promise<Response>((resolve) => pending.push(resolve));
+      }
+      return originalFetch(input, init);
+    }));
+    const run = {
+      id: 'atk1', mode: 'single_position', url: 'http://app.test',
+      status: 'running', total: 10, completed: results.length, started_at: 1,
+      finished_at: null, error: null, template: 'GET / HTTP/1.1\n\n',
+      payload_sets: [['wrong']], speed: { concurrency: 5, delay: 0 },
+      results,
+    };
+    render(<FuzzerTab />);
+    // Open a run that is already running: the pane has no run until its own read lands.
+    await userEvent.selectOptions(await screen.findByLabelText(t('fuzzer.history')), 'atk1');
+    await waitFor(() => expect(pending).toHaveLength(1));
+    pending.shift()!(jsonResponse(run));
+    await waitFor(() => expect(pending.length).toBeGreaterThan(0));
+    // Published after the read's query ran, delivered before its response.
+    const result: RunResult = {
+      index: 3, payloads: ['early-live'], status_code: 200, length: 1,
+      duration_ms: 1, error: null, flow_id: null,
+    };
+    for (const socket of MockSocket.instances) socket.onmessage?.({ data: JSON.stringify({
+      type: 'fuzzer.result', data: { run_id: 'atk1', result, completed: 4 },
+    }) });
+    // Let the live batch flush while there is still no run to merge into.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    for (const resolve of pending) resolve(jsonResponse(run));
+    await screen.findByText('early-live');
+    expect(screen.getByText('letmein')).toBeTruthy();
+  });
+
   it('keeps the newest run response when older refreshes finish later', async () => {
     render(<FuzzerTab />);
     await userEvent.click(screen.getByRole('button', { name: t('fuzzer.start') }));
@@ -283,7 +369,8 @@ describe('FuzzerTab', () => {
       }
       return originalFetch(input, init);
     }));
-    const event = JSON.stringify({ type: 'fuzzer.result', data: { run_id: 'atk1', result: results[0] } });
+    // Only a finished run (or a reconnect) reads the whole run again.
+    const event = JSON.stringify({ type: 'fuzzer.finished', data: { id: 'atk1' } });
     for (const socket of MockSocket.instances) socket.onmessage?.({ data: event });
     for (const socket of MockSocket.instances) socket.onmessage?.({ data: event });
     expect(pending).toHaveLength(2);

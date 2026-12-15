@@ -346,7 +346,8 @@ export type EngineEvent =
   | { type: 'fuzzer.started' | 'fuzzer.finished'; data: RunSummary }
   | {
       type: 'fuzzer.result';
-      data: { run_id: string; result: RunResult };
+      // How many results the run has published so far, this one included.
+      data: { run_id: string; result: RunResult; completed?: number };
     };
 
 /** Tools that send their own requests into the history. */

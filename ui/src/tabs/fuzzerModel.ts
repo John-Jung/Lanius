@@ -189,6 +189,39 @@ export function templateFromFlow(
   };
 }
 
+/**
+ * Combine result lists by index, in index order.
+ *
+ * A result never changes once it exists, so a live event and a later full
+ * read can be merged in any order without losing either. Returns `existing`
+ * itself when nothing is new, so React can skip the update.
+ */
+export function mergeResults(existing: readonly RunResult[], incoming: readonly RunResult[]): RunResult[] {
+  if (incoming.length === 0) return existing as RunResult[];
+  const known = new Set(existing.map((result) => result.index));
+  const added = incoming.filter((result) => {
+    if (known.has(result.index)) return false;
+    known.add(result.index);
+    return true;
+  });
+  if (added.length === 0) return existing as RunResult[];
+  added.sort((a, b) => a.index - b.index);
+  const last = existing.length ? existing[existing.length - 1].index : -Infinity;
+  // Results arrive nearly in order, so this is usually a plain append.
+  if (added[0].index > last) return [...existing, ...added];
+  const merged: RunResult[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < existing.length || j < added.length) {
+    if (j >= added.length || (i < existing.length && existing[i].index < added[j].index)) {
+      merged.push(existing[i++]);
+    } else {
+      merged.push(added[j++]);
+    }
+  }
+  return merged;
+}
+
 /** Results whose length differs from the majority often indicate a hit. */
 export function markOutliers(results: RunResult[]): Set<number> {
   if (results.length < 3) return new Set();
