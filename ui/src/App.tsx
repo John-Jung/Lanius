@@ -4,7 +4,7 @@ import { LOCKDOWN_BLOCKED, LOCKDOWN_CHANGED, notifyLockdownChanged } from "./loc
 import { connectStream } from "./api/stream";
 import type { EngineEvent, UiTab } from "./api/types";
 import { ProjectPicker } from "./ProjectPicker";
-import { closeProject, currentProject, type Project } from "./projects";
+import { closeProject, currentProject, saveTemporaryProject, type Project } from "./projects";
 import {
   DEFAULT_TAB_ORDER,
   loadTabOrder,
@@ -30,7 +30,7 @@ import { SettingsTab } from "./tabs/SettingsTab";
 import { DocsTab } from "./tabs/DocsTab";
 import { OPEN_DOCS_PAGE } from "./docs/navigation";
 import { useT } from "./i18n";
-import { AUTOSAVE_FAILED, flushAutosaves } from "./tabs/autosave";
+import { AUTOSAVE_FAILED, discardWorkspaceEdits, flushAutosaves } from "./tabs/autosave";
 import { startWorkspaceAutosaves } from "./tabs/workspace";
 import { clearSelection } from "./tabs/selectionStore";
 import {
@@ -49,6 +49,7 @@ import { useFuzzerCompletionToast } from "./components/useFuzzerCompletionToast"
 import { useRequestTransferIndicators } from "./components/useRequestTransferIndicators";
 import { DesktopClose } from "./components/DesktopClose";
 import { CurrentProjectButton } from "./components/CurrentProjectButton";
+import { TemporaryProjectDialog, type TemporaryProjectAction, type TemporaryProjectDecision } from './components/TemporaryProjectDialog';
 import { EngineConnectionBanner } from "./components/EngineConnectionBanner";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { AnalyticsConsentPrompt } from './components/AnalyticsConsentPrompt';
@@ -56,6 +57,7 @@ import { SettingsFileDropOverlay } from "./components/SettingsFileDrop";
 import { useSettingsFileDrop } from "./components/useSettingsFileDrop";
 import { useEngineConnection } from "./engineConnection";
 import { useShortcut, useShortcuts } from "./useShortcut";
+import { waitForWorkspaceSave } from './shutdown';
 import { autoCheck, useUpdates } from "./updates";
 import {
   analyticsProjectClosed,
@@ -98,6 +100,8 @@ export default function App() {
   const desktop = isDesktop();
   const [project, setProject] = useState<Project | null>(null);
   const [checking, setChecking] = useState(desktop);
+  const [temporaryAction, setTemporaryAction] = useState<TemporaryProjectAction | null>(null);
+  const resolveTemporaryAction = useRef<((decision: TemporaryProjectDecision) => void) | null>(null);
   const { showToast, dismissToast } = useToast();
   const capturingScreenshot = useRef(false);
 
@@ -144,16 +148,45 @@ export default function App() {
       .finally(() => setChecking(false));
   }, [desktop]);
 
+  const askAboutTemporaryProject = (action: TemporaryProjectAction): Promise<TemporaryProjectDecision> => {
+    if (resolveTemporaryAction.current) return Promise.resolve('cancel');
+    return new Promise((resolve) => {
+      resolveTemporaryAction.current = resolve;
+      setTemporaryAction(action);
+    });
+  };
+
+  const finishTemporaryAction = (decision: TemporaryProjectDecision) => {
+    const resolve = resolveTemporaryAction.current;
+    resolveTemporaryAction.current = null;
+    setTemporaryAction(null);
+    resolve?.(decision);
+  };
+
+  const saveProject = async (name: string) => {
+    if (!project?.temporary) throw new Error(t('project.temporaryNotOpen'));
+    await waitForWorkspaceSave(flushAutosaves(), t('shutdown.saveTimeout'));
+    const saved = await saveTemporaryProject(project.id, name);
+    setProject(saved);
+    showToast({ message: t('project.temporarySaved', { name: saved.name }), tone: 'success', category: 'project' });
+  };
+
   const leaveProject = async () => {
-    // Persist the editor tabs before stopping the engine. The regular
-    // autosave is debounced and may still have a pending write.
-    await Promise.all([flushAutosaves(), flushAnalytics()]);
-    await Promise.all([
-      putWorkspace('replay', getTabs()),
-      putWorkspace('decoder', getDecoderTabs()),
-      putWorkspace('fuzzer', getFuzzerWorkspace()),
-    ]);
-    await closeProject();
+    const decision = project?.temporary ? await askAboutTemporaryProject('switch') : 'saved';
+    if (decision === 'cancel') return;
+    if (decision === 'saved') {
+      // Persist the editor tabs before stopping the engine. The regular
+      // autosave is debounced and may still have a pending write.
+      await Promise.all([flushAutosaves(), flushAnalytics()]);
+      await Promise.all([
+        putWorkspace('replay', getTabs()),
+        putWorkspace('decoder', getDecoderTabs()),
+        putWorkspace('fuzzer', getFuzzerWorkspace()),
+      ]);
+      await closeProject();
+    } else {
+      await discardWorkspaceEdits(closeProject);
+    }
     analyticsProjectClosed();
     setProject(null);
     resetTabs();
@@ -165,11 +198,25 @@ export default function App() {
     ? <div className="project-picker" />
     : desktop && !project
       ? <ProjectPicker onOpen={setProject} />
-      : <PluginWorkspaceProvider key={project?.id ?? 'web'}><WorkspaceApp project={project} onLeave={leaveProject} /></PluginWorkspaceProvider>;
-  return <>{content}{desktop && <AnalyticsConsentPrompt />}{desktop && <DesktopClose />}</>;
+      : <PluginWorkspaceProvider key={project?.id ?? 'web'}>
+          <WorkspaceApp project={project} onLeave={leaveProject}
+            onSaveProject={project?.temporary ? () => void askAboutTemporaryProject('save') : undefined} />
+        </PluginWorkspaceProvider>;
+  return <>
+    {content}
+    {desktop && <AnalyticsConsentPrompt />}
+    {desktop && !checking && <DesktopClose
+      confirmTemporary={project?.temporary ? () => askAboutTemporaryProject('close') : undefined}
+    />}
+    {desktop && <TemporaryProjectDialog action={temporaryAction} onSave={saveProject} onDecision={finishTemporaryAction} />}
+  </>;
 }
 
-function WorkspaceApp({ project, onLeave }: { project: Project | null; onLeave: () => Promise<void> }) {
+function WorkspaceApp({ project, onLeave, onSaveProject }: {
+  project: Project | null;
+  onLeave: () => Promise<void>;
+  onSaveProject?: () => void;
+}) {
   const t = useT();
   const engineConnection = useEngineConnection();
   // Mount a workspace tab on its first visit, then hide it with Activity.
@@ -566,6 +613,7 @@ function WorkspaceApp({ project, onLeave }: { project: Project | null; onLeave: 
       await onLeave();
     } catch (err) {
       setSwitchError(String(err));
+    } finally {
       setSwitching(false);
     }
   };
@@ -602,7 +650,7 @@ function WorkspaceApp({ project, onLeave }: { project: Project | null; onLeave: 
         >
           <span className="brand-mark" aria-hidden="true" />
         </button>
-        {project && <CurrentProjectButton project={project} onOpen={openProject} />}
+        {project && <CurrentProjectButton project={project} onOpen={openProject} onSave={onSaveProject} />}
         <div className="tab-navigation">
           <nav className="tabs" ref={tabStripRef} onScroll={measureTabOverflow} aria-label={t('tabs.all')}>
             {visibleTabs.map((name) => (
@@ -738,6 +786,7 @@ function WorkspaceApp({ project, onLeave }: { project: Project | null; onLeave: 
                 openGroup={settingsGroup}
                 onGroupOpened={consumeSettingsGroup}
                 project={project}
+                onSaveProject={onSaveProject}
                 onSwitchProject={switchProject}
                 switchingProject={switching}
                 switchError={switchError}

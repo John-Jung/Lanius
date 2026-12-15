@@ -320,30 +320,47 @@ pub fn create(root: &Path, name: &str, parent: Option<&Path>) -> Result<Project,
 }
 
 fn register(root: &Path, name: &str, location: Option<PathBuf>) -> Result<Project, String> {
+    let (id, dir) = allocate_project_dir(root)?;
+    let time = now();
+    let meta = Meta {
+        name: name.to_string(),
+        created_at: time,
+        last_opened: time,
+        location,
+    };
+    if let Err(err) = publish_project(&dir, &meta) {
+        let _ = fs::remove_dir_all(&dir);
+        return Err(err);
+    }
+    read_project(root, &id)
+}
+
+fn allocate_project_dir(root: &Path) -> Result<(String, PathBuf), String> {
     let base = root.join("projects");
     ensure_private_dir(root)?;
     ensure_private_dir(&base)?;
-    for attempt in 0..10 {
-        let id = format!("{:x}-{:x}-{:x}", now(), std::process::id(), attempt);
+    loop {
+        let mut bytes = [0_u8; 16];
+        getrandom::fill(&mut bytes).map_err(|err| err.to_string())?;
+        let id = format!("{:032x}", u128::from_be_bytes(bytes));
         let dir = base.join(&id);
-        if create_private_dir(&dir).is_ok() {
-            let meta = Meta {
-                name: name.to_string(),
-                created_at: now(),
-                last_opened: now(),
-                location,
-            };
-            let written = serde_json::to_vec_pretty(&meta)
-                .map_err(|e| e.to_string())
-                .and_then(|data| write_private(&dir.join("project.json"), &data));
-            if let Err(err) = written {
-                let _ = fs::remove_dir_all(&dir);
-                return Err(err);
-            }
-            return read_project(root, &id);
+        match create_private_dir(&dir) {
+            Ok(()) => return Ok((id, dir)),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(format!("could not allocate a project directory: {err}")),
         }
     }
-    Err("could not allocate a project directory".to_string())
+}
+
+fn publish_project(dir: &Path, meta: &Meta) -> Result<(), String> {
+    // A project only appears in the chooser once the complete metadata is
+    // in place. A failed save must leave the working directory unlisted.
+    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|err| err.to_string())?;
+    serde_json::to_writer_pretty(&mut file, meta).map_err(|err| err.to_string())?;
+    file.as_file().sync_all().map_err(|err| err.to_string())?;
+    file.persist_noclobber(dir.join("project.json"))
+        .map_err(|err| err.to_string())?;
+    Ok(())
 }
 
 pub fn open(root: &Path, id: &str) -> Result<Project, String> {
@@ -361,30 +378,100 @@ pub fn open(root: &Path, id: &str) -> Result<Project, String> {
     Ok(project)
 }
 
-pub fn temporary() -> Result<Project, String> {
-    for attempt in 0..10 {
-        let dir = std::env::temp_dir().join(format!(
-            "lanius-temp-{}-{}-{attempt}",
-            std::process::id(),
-            now()
-        ));
-        if create_private_dir(&dir).is_ok() {
-            return Ok(Project {
-                id: "temp".to_string(),
-                name: "Temporary project".to_string(),
-                temporary: true,
-                db_path: dir.join("lanius.sqlite"),
-                last_opened: now(),
-                external: false,
-            });
-        }
+pub fn temporary(root: &Path) -> Result<Project, String> {
+    let (id, dir) = allocate_project_dir(root)?;
+    // Give the live engine its final path up front. Saving adds metadata;
+    // the SQLite connection, capture, and browser profile can stay open.
+    Ok(Project {
+        id,
+        name: "Temporary project".to_string(),
+        temporary: true,
+        db_path: dir.join("lanius.sqlite"),
+        last_opened: now(),
+        external: false,
+    })
+}
+
+pub fn save_temporary(root: &Path, project: &mut Project, name: &str) -> Result<(), String> {
+    if !project.temporary {
+        return Err("the project has already been saved".to_string());
     }
-    Err("could not create a temporary project".to_string())
+    let dir = project_dir(root, &project.id)?;
+    if project.db_path != dir.join("lanius.sqlite") {
+        return Err("invalid temporary project directory".to_string());
+    }
+    if !fs::symlink_metadata(&dir)
+        .map_err(|err| err.to_string())?
+        .is_dir()
+    {
+        return Err("unsafe project directory".to_string());
+    }
+    let name = valid_name(root, name, None)?;
+    let meta = Meta {
+        name: name.to_string(),
+        created_at: project.last_opened,
+        last_opened: now(),
+        location: None,
+    };
+    publish_project(&dir, &meta)?;
+    project.name = meta.name;
+    project.last_opened = meta.last_opened;
+    project.temporary = false;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saving_a_temporary_project_registers_its_live_directory() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let mut project = temporary(root).unwrap();
+        let db_path = project.db_path.clone();
+        let id = project.id.clone();
+        let profile = db_path.with_file_name("browser-profile");
+        fs::write(&db_path, b"captures, settings and tabs").unwrap();
+        fs::create_dir(&profile).unwrap();
+        fs::write(profile.join("Preferences"), b"browser settings").unwrap();
+        assert!(list(root).unwrap().is_empty());
+
+        save_temporary(root, &mut project, "  Example  ").unwrap();
+        assert_eq!(project.id, id);
+        assert!(!project.temporary);
+        assert!(!project.external);
+        assert_eq!(project.name, "Example");
+        assert_eq!(list(root).unwrap().len(), 1);
+        assert_eq!(open(root, &id).unwrap().db_path, db_path);
+        assert_eq!(fs::read(&db_path).unwrap(), b"captures, settings and tabs");
+        assert_eq!(
+            fs::read(profile.join("Preferences")).unwrap(),
+            b"browser settings"
+        );
+    }
+
+    #[test]
+    fn a_failed_registration_keeps_the_temporary_project_available_to_retry() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        create(root, "Existing", None).unwrap();
+        let mut project = temporary(root).unwrap();
+        fs::write(&project.db_path, b"active captures").unwrap();
+        let metadata = project.db_path.with_file_name("project.json");
+        assert!(save_temporary(root, &mut project, "existing").is_err());
+        assert!(!metadata.exists());
+
+        fs::create_dir(&metadata).unwrap();
+        assert!(save_temporary(root, &mut project, "New name").is_err());
+        assert!(project.temporary);
+        assert_eq!(list(root).unwrap().len(), 1);
+        assert_eq!(fs::read(&project.db_path).unwrap(), b"active captures");
+
+        fs::remove_dir(&metadata).unwrap();
+        save_temporary(root, &mut project, "New name").unwrap();
+        assert_eq!(list(root).unwrap().len(), 2);
+    }
 
     #[test]
     fn projects_are_isolated_and_legacy_is_preserved() {

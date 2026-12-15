@@ -2,10 +2,15 @@
 
 At launch, choose a temporary project or a named project. Each named project
 has its own database and data directory under `~/.lanius/projects/`, so captured
-traffic, scope, proxy settings and open tabs stay separate. Temporary projects
-are removed when closed. Use **Settings > Project > Switch** to return to the
-chooser. The previous single-database workspace remains available as
-**Previous work**.
+traffic, scope, proxy settings and open tabs stay separate. Use **Settings >
+Project > Switch** to return to the chooser. The previous single-database
+workspace remains available as **Previous work**.
+
+Use **Save project…** next to **Temporary project** to name the current
+workspace and keep working. The project appears in the chooser with its
+captures, open tabs, settings and browser profile. Closing or switching away
+from a temporary project asks whether to save it, delete it, or return to your
+work.
 
 To keep a named project somewhere else, such as an encrypted volume or a
 client folder, use **Change…** under **Save location** when creating it.

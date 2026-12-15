@@ -80,6 +80,8 @@ export const renameProject = (id: string, name: string) => invoke<Project>('rena
 /** Delete a project; one in a chosen folder is only removed from the list. */
 export const deleteProject = (id: string) => invoke<void>('delete_project', { id });
 export const startTempProject = () => invoke<Project>('start_temp_project');
+export const saveTemporaryProject = (id: string, name: string) =>
+  invoke<Project>('save_temporary_project', { id, name });
 export const closeProject = () => invoke<void>('close_project');
 export const runStartupDoctor = () => invoke<StartupDoctorReport>('run_doctor');
 export const getStartupProgress = () => invoke<StartupProgress | null>('startup_progress');

@@ -28,6 +28,20 @@ export async function flushAutosaves(): Promise<void> {
   await Promise.all([...controls].map((control) => control.flush()));
 }
 
+/** Prevent queued edits from reaching the next project when this one is discarded. */
+export async function discardWorkspaceEdits(close: () => Promise<void>): Promise<void> {
+  await workspaceReplacement?.catch(() => undefined);
+  const active = [...controls];
+  active.forEach((control) => control.suspend());
+  try {
+    await Promise.all(active.map((control) => control.settle()));
+    await close();
+  } catch (err) {
+    active.forEach((control) => control.resume());
+    throw err;
+  }
+}
+
 /** Drain old writes before replacing the DB, then restore the new tab state. */
 export async function replaceWorkspace<T>(replace: () => Promise<T>): Promise<T> {
   if (workspaceReplacement) throw new Error('A workspace import is already in progress');

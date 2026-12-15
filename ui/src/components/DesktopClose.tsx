@@ -1,16 +1,17 @@
 /** Keep the native window open until workspace saves and engine cleanup finish. */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 
 import { useT } from '../i18n';
 import { flushAutosaves } from '../tabs/autosave';
-import { CLOSE_REQUESTED, desktopCloseCommand } from '../shutdown';
+import { CLOSE_REQUESTED, desktopCloseCommand, waitForWorkspaceSave } from '../shutdown';
 import { Spinner } from './Spinner';
 import { flushAnalytics } from '../analytics';
+import type { TemporaryProjectDecision } from './TemporaryProjectDialog';
 
-const SAVE_TIMEOUT_MS = 15_000;
-
-export function DesktopClose() {
+export function DesktopClose({ confirmTemporary }: {
+  confirmTemporary?: () => Promise<TemporaryProjectDecision>;
+} = {}) {
   const t = useT();
   const [phase, setPhase] = useState<'saving' | 'stopping' | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -23,25 +24,18 @@ export function DesktopClose() {
     busy.current = true;
     setError(null);
     setPhase('saving');
-    let timeout: number | undefined;
     try {
       // Give the progress circle a paint before even a very quick save.
       await new Promise<void>((resolve) => window.setTimeout(resolve, 50));
-      await Promise.race([
+      await waitForWorkspaceSave(
         Promise.all([flushAutosaves(), flushAnalytics()]),
-        new Promise<never>((_resolve, reject) => {
-          timeout = window.setTimeout(
-            () => reject(new Error(t('shutdown.saveTimeout'))), SAVE_TIMEOUT_MS,
-          );
-        }),
-      ]);
+        t('shutdown.saveTimeout'),
+      );
       setPhase('stopping');
       await desktopCloseCommand('finish_close');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
       busy.current = false;
-    } finally {
-      if (timeout !== undefined) window.clearTimeout(timeout);
     }
   }, [t]);
 
@@ -74,15 +68,37 @@ export function DesktopClose() {
     }
   }, []);
 
+  const request = useEffectEvent(async () => {
+    if (busy.current || phase) return;
+    if (!confirmTemporary) {
+      await close();
+      return;
+    }
+    busy.current = true;
+    let decision: TemporaryProjectDecision;
+    try {
+      await desktopCloseCommand('hold_close');
+      decision = await confirmTemporary();
+    } catch (cause) {
+      console.error('Could not confirm the temporary project close', cause);
+      decision = 'cancel';
+    } finally {
+      busy.current = false;
+    }
+    if (decision === 'saved') await close();
+    else if (decision === 'discard') await discard();
+    else await cancel();
+  });
+
   useEffect(() => {
-    const requested = () => { void close(); };
+    const requested = () => { void request(); };
     window.addEventListener(CLOSE_REQUESTED, requested);
     // Native close requests made before React mounted are delivered here.
     void desktopCloseCommand('close_ready').catch((cause: unknown) => {
       console.error('Could not register the desktop close handler', cause);
     });
     return () => window.removeEventListener(CLOSE_REQUESTED, requested);
-  }, [close]);
+  }, []);
 
   useEffect(() => {
     const element = dialog.current;

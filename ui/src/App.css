@@ -394,6 +394,17 @@ pre.body,
   outline-offset: -2px;
 }
 
+.project-controls {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+}
+
+.project-save {
+  white-space: nowrap;
+}
+
 .project-pill {
   display: inline-flex;
   align-items: center;
@@ -1254,6 +1265,20 @@ pre.body,
 
 .closing-dialog .dialog-foot {
   justify-content: flex-end;
+}
+
+.temporary-project-dialog {
+  width: 460px;
+}
+
+.temporary-project-dialog .dialog-foot {
+  flex-wrap: wrap;
+}
+
+.temporary-project-dialog button[aria-busy='true'] {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 /* The library needs room: it was a 260px strip, which was too small to

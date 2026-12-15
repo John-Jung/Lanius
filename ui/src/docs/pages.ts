@@ -571,7 +571,7 @@ const en: DocPage[] = [
         blocks: [
           {
             kind: 'text',
-            body: 'Named projects sit under ~/.lanius/projects/. The previous single-database workspace is listed as Previous work, so old captures stay available. Temporary projects are removed when closed. Settings shows the exact database path.',
+            body: 'Named projects sit under ~/.lanius/projects/. Choose Save project… next to Temporary project to keep its captures, open tabs and settings and continue working. When you close or switch away, you can save it, discard it, or return to your work. The previous single-database workspace is listed as Previous work. Settings shows the exact database path.',
           },
         ],
       },
@@ -1126,7 +1126,7 @@ const ko: DocPage[] = [
         blocks: [
           {
             kind: 'text',
-            body: '이름을 붙인 프로젝트는 ~/.lanius/projects/ 아래에 저장됩니다. 이전 단일 데이터베이스는 기존 작업으로 목록에 남고, 임시 프로젝트는 닫을 때 삭제됩니다. 정확한 DB 경로는 Settings에 표시됩니다.',
+            body: '이름을 붙인 프로젝트는 ~/.lanius/projects/ 아래에 저장됩니다. 임시 프로젝트 옆의 프로젝트 저장…을 누르면 캡처 기록, 열린 탭, 설정을 보관하고 계속 작업할 수 있습니다. 닫거나 전환할 때는 저장하거나, 삭제하거나, 작업으로 돌아갈 수 있습니다. 이전 단일 데이터베이스는 기존 작업으로 목록에 남습니다. 정확한 DB 경로는 Settings에 표시됩니다.',
           },
         ],
       },

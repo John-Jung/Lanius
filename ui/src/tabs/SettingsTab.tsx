@@ -55,6 +55,7 @@ interface SettingsTabProps {
    *  update badge in the title bar means the About screen. */
   openGroup?: string | null;
   onGroupOpened?: () => void;
+  onSaveProject?: () => void;
   onSwitchProject?: () => Promise<void>;
   switchingProject?: boolean;
   switchError?: string | null;
@@ -96,7 +97,7 @@ function SettingsJumpFeedback({ jump, bodyRef, finish }: {
   return null;
 }
 
-export function SettingsTab({ project, onSwitchProject, switchingProject = false, switchError, openGroup, onGroupOpened, onProjectImported }: SettingsTabProps = {}) {
+export function SettingsTab({ project, onSaveProject, onSwitchProject, switchingProject = false, switchError, openGroup, onGroupOpened, onProjectImported }: SettingsTabProps = {}) {
   const t = useT();
   const engineConnection = useEngineConnection();
   const [group, setGroup] = useState<Group>(() =>
@@ -154,7 +155,7 @@ export function SettingsTab({ project, onSwitchProject, switchingProject = false
     mcp: <McpSection />,
     lockdown: <LockdownSection />,
     analytics: <AnalyticsSection />,
-    project: <ProjectSection project={project} onSwitchProject={onSwitchProject}
+    project: <ProjectSection project={project} onSaveProject={onSaveProject} onSwitchProject={onSwitchProject}
       switchingProject={switchingProject} switchError={switchError}
       onProjectImported={() => {
         setImportRevision((revision) => revision + 1);

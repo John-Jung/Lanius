@@ -6,7 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { AUTOSAVE_FAILED, autosave as startAutosave, flushAutosaves, replaceWorkspace } from './autosave';
+import { AUTOSAVE_FAILED, autosave as startAutosave, discardWorkspaceEdits, flushAutosaves, replaceWorkspace } from './autosave';
 import { addFuzzerDraft, ensureFuzzerDraft, getFuzzerWorkspace, mergeFuzzerWorkspace, newFuzzerDraft, renameFuzzerDraft, resetTarget, setFuzzerWorkspace, subscribeFuzzerWorkspace } from './fuzzerStore';
 
 let puts: { key: string; value: unknown }[] = [];
@@ -74,6 +74,26 @@ function makeStore<T>(initial: T) {
 }
 
 describe('autosave', () => {
+  it('drains active writes and drops debounced edits when discarding a project', async () => {
+    const store = makeStore('original');
+    autosave('replay', store.subscribe, () => {});
+    await flushAutosaves();
+    let finishWrite!: (response: Response) => void;
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise<Response>((resolve) => { finishWrite = resolve; }));
+    store.set('sending');
+    await vi.advanceTimersByTimeAsync(800);
+    store.set('queued');
+
+    const close = vi.fn(async () => {});
+    const discard = discardWorkspaceEdits(close);
+    await vi.advanceTimersByTimeAsync(900);
+    expect(close).not.toHaveBeenCalled();
+    finishWrite(jsonResponse({ ok: true }));
+    await discard;
+    expect(close).toHaveBeenCalledOnce();
+    expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(1);
+  });
+
   it('keeps a request sent to Fuzzer before its saved workspace loads', async () => {
     const old = newFuzzerDraft('http://saved.test');
     const sent = newFuzzerDraft('http://sent.test');

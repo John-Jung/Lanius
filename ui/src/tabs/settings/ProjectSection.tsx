@@ -35,6 +35,7 @@ import {
 
 interface ProjectSectionProps {
   project?: Project | null;
+  onSaveProject?: () => void;
   onSwitchProject?: () => Promise<void>;
   switchingProject?: boolean;
   switchError?: string | null;
@@ -42,7 +43,7 @@ interface ProjectSectionProps {
 }
 
 /** Export and import, plus a reminder that work is saved as you go. */
-export function ProjectSection({ project, onSwitchProject, switchingProject = false, switchError, onProjectImported }: ProjectSectionProps = {}) {
+export function ProjectSection({ project, onSaveProject, onSwitchProject, switchingProject = false, switchError, onProjectImported }: ProjectSectionProps = {}) {
   const { t } = useI18n();
   const { showToast } = useToast();
   const [busy, setBusy] = useState(false);
@@ -146,7 +147,7 @@ export function ProjectSection({ project, onSwitchProject, switchingProject = fa
   return (
     <section>
       <h3>{t('project.section')}</h3>
-      <p className="muted">{t('project.help')}</p>
+      <p className="muted">{t(project?.temporary ? 'project.temporaryHelp' : 'project.help')}</p>
 
       {project && onSwitchProject && (
         <div className="project-current">
@@ -155,10 +156,17 @@ export function ProjectSection({ project, onSwitchProject, switchingProject = fa
               ? t('startup.legacyName')
               : project.temporary ? t('startup.tempName') : project.name}</strong>
           </span>
+          {project.temporary && onSaveProject && <button type="button" className="primary"
+            disabled={busy || switchingProject} onClick={onSaveProject}>
+            {t('project.saveTemporary')}
+          </button>}
           <button
             type="button"
             disabled={busy || switchingProject}
-            onClick={() => setSwitchOpen(true)}
+            onClick={() => {
+              if (project.temporary) void onSwitchProject();
+              else setSwitchOpen(true);
+            }}
           >
             {t('startup.switch')}
           </button>
@@ -166,6 +174,7 @@ export function ProjectSection({ project, onSwitchProject, switchingProject = fa
       )}
       {switchError && <div className="banner error" role="alert">{switchError}</div>}
 
+      <p className="muted">{t('project.fileHelp')}</p>
       <div className="project-actions">
         <button type="button" disabled={busy} aria-busy={activeExport === 'database'} aria-label={t('project.backupDatabase')} onClick={() => void download(true, true)}>
           {activeExport === 'database' && <Spinner label={t('project.working')} />}
@@ -219,7 +228,7 @@ export function ProjectSection({ project, onSwitchProject, switchingProject = fa
       <ConfirmDialog
         open={switchOpen}
         title={t('startup.switch')}
-        message={t(project?.temporary ? 'project.confirmSwitchTemp' : 'project.confirmSwitch')}
+        message={t('project.confirmSwitch')}
         confirmLabel={t('startup.switch')}
         onCancel={() => setSwitchOpen(false)}
         onConfirm={() => {

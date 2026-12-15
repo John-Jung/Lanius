@@ -5,6 +5,7 @@ import { renderWithI18n as render, t } from '../test-utils';
 import { autosave } from '../tabs/autosave';
 import { CLOSE_REQUESTED } from '../shutdown';
 import { DesktopClose } from './DesktopClose';
+import type { TemporaryProjectDecision } from './TemporaryProjectDialog';
 
 const invoke = vi.fn(async (_command: string) => {});
 let dispose: (() => void) | undefined;
@@ -141,4 +142,27 @@ it('closes safely from the project picker when there are no pending edits', asyn
   await requestClose();
   expect(writes).toEqual([]);
   expect(invoke).toHaveBeenCalledWith('finish_close');
+});
+
+it.each([
+  ['saved', 'finish_close'],
+  ['discard', 'finish_close'],
+  ['cancel', 'cancel_close'],
+] as const)('waits for the temporary project decision before closing (%s)', async (decision, command) => {
+  let decide!: (value: TemporaryProjectDecision) => void;
+  const confirmTemporary = vi.fn(() => new Promise<TemporaryProjectDecision>((resolve) => { decide = resolve; }));
+  render(<DesktopClose confirmTemporary={confirmTemporary} />);
+  edit({ draft: 'temporary work' });
+  await requestClose();
+  await requestClose();
+  expect(invoke).toHaveBeenCalledWith('hold_close');
+  expect(confirmTemporary).toHaveBeenCalledOnce();
+  expect(invoke).not.toHaveBeenCalledWith('finish_close');
+  expect(screen.queryByRole('dialog')).toBeNull();
+
+  await act(async () => { decide(decision); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+  expect(invoke).toHaveBeenCalledWith(command);
+  if (decision === 'cancel') expect(invoke).not.toHaveBeenCalledWith('finish_close');
+  expect(writes).toEqual(decision === 'saved' ? [{ draft: 'temporary work' }] : []);
 });

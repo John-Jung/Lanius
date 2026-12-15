@@ -1166,16 +1166,20 @@ fn change_api_port(port: u16, app: &tauri::AppHandle) -> Result<EngineInfo, Stri
     Ok(engine_info(engine))
 }
 
-fn begin_project(
+fn begin_project<F>(
     app: &tauri::AppHandle,
     engine: &EngineProcess,
     session: &ProjectSession,
-    project: projects::Project,
-) -> Result<projects::Project, String> {
+    project: F,
+) -> Result<projects::Project, String>
+where
+    F: FnOnce() -> Result<projects::Project, String>,
+{
     let mut active = session.0.lock().expect("project lock");
     if active.is_some() {
         return Err("a project is already open".to_string());
     }
+    let project = project()?;
     let data_dir = project
         .db_path
         .parent()
@@ -1232,7 +1236,6 @@ where
     F: FnOnce() -> Result<projects::Project, String> + Send + 'static,
 {
     tauri::async_runtime::spawn_blocking(move || {
-        let project = project()?;
         begin_project(
             &app,
             &app.state::<EngineProcess>(),
@@ -1327,7 +1330,30 @@ async fn open_project(
 
 #[tauri::command]
 async fn start_temp_project(app: tauri::AppHandle) -> Result<projects::Project, String> {
-    begin_project_in_background(app, projects::temporary).await
+    begin_project_in_background(app, || projects::temporary(&projects::home()?)).await
+}
+
+#[tauri::command]
+async fn save_temporary_project(
+    id: String,
+    name: String,
+    app: tauri::AppHandle,
+) -> Result<projects::Project, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let session = app.state::<ProjectSession>();
+        let mut active = session.0.lock().expect("project lock");
+        let project = active
+            .as_mut()
+            .filter(|project| project.id == id)
+            .ok_or("the temporary project is no longer open")?;
+        // The first save may have succeeded even if its IPC response was lost.
+        if project.temporary || project.name != name.trim() {
+            projects::save_temporary(&projects::home()?, project, &name)?;
+        }
+        Ok(project.clone())
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 /// What the engine is doing while a project starts, or None when idle.
@@ -1414,6 +1440,15 @@ fn close_ready(
 #[tauri::command]
 fn cancel_close(state: State<'_, ShutdownState>) -> Result<(), String> {
     state.0.lock().expect("shutdown lock").cancel()
+}
+
+#[tauri::command]
+fn hold_close(state: State<'_, ShutdownState>) {
+    state
+        .0
+        .lock()
+        .expect("shutdown lock")
+        .hold_for_confirmation();
 }
 
 #[tauri::command]
@@ -1729,6 +1764,7 @@ pub fn run() {
             create_project,
             open_project,
             start_temp_project,
+            save_temporary_project,
             startup_progress,
             close_project,
             doctor::run_doctor,
@@ -1738,6 +1774,7 @@ pub fn run() {
             project_export::save_project_file,
             close_ready,
             cancel_close,
+            hold_close,
             finish_close,
             screenshot::capture_current_window,
             screenshot::capture_current_window_png,
@@ -2186,6 +2223,25 @@ mod tests {
         let state = EngineProcess::default();
         stop_engine(&state); // must not panic
         assert!(state.0.lock().expect("lock").is_none());
+    }
+
+    #[test]
+    fn closing_only_removes_unsaved_temporary_data() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = EngineProcess::default();
+        let session = ProjectSession::default();
+        for save in [false, true] {
+            let mut project = projects::temporary(root.path()).unwrap();
+            let db_path = project.db_path.clone();
+            std::fs::write(&db_path, b"captured data").unwrap();
+            if save {
+                projects::save_temporary(root.path(), &mut project, "Keep my capture").unwrap();
+            }
+            *session.0.lock().unwrap() = Some(project);
+            end_project(&engine, &session);
+            assert!(session.0.lock().unwrap().is_none());
+            assert_eq!(db_path.exists(), save);
+        }
     }
 
     #[test]

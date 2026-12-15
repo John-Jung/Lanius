@@ -46,6 +46,7 @@ pub struct Shutdown {
     ui_ready: bool,
     requested: bool,
     requested_at: Option<Instant>,
+    confirming: bool,
     finishing: bool,
     pub approved: bool,
 }
@@ -67,6 +68,7 @@ impl Shutdown {
     pub fn force_due(&self, now: Instant) -> bool {
         self.requested
             && !self.finishing
+            && !self.confirming
             && self
                 .requested_at
                 .is_some_and(|at| now.saturating_duration_since(at) >= FORCE_AFTER)
@@ -77,12 +79,19 @@ impl Shutdown {
         self.requested && !self.finishing
     }
 
+    pub fn hold_for_confirmation(&mut self) {
+        if self.requested && !self.finishing {
+            self.confirming = true;
+        }
+    }
+
     pub fn cancel(&mut self) -> Result<(), String> {
         if self.finishing {
             return Err("the engine is already shutting down".to_string());
         }
         self.requested = false;
         self.requested_at = None;
+        self.confirming = false;
         Ok(())
     }
 
@@ -151,5 +160,18 @@ mod tests {
         shutdown.request();
         shutdown.begin_finish().unwrap();
         assert!(!shutdown.force_due(Instant::now() + FORCE_AFTER * 2));
+    }
+
+    #[test]
+    fn repeated_quit_cannot_discard_while_waiting_for_a_save_decision() {
+        let mut shutdown = Shutdown::default();
+        shutdown.ready();
+        assert!(shutdown.request());
+        shutdown.hold_for_confirmation();
+        assert!(!shutdown.force_due(Instant::now() + FORCE_AFTER * 2));
+        assert!(!shutdown.request());
+        shutdown.cancel().unwrap();
+        assert!(shutdown.request());
+        assert!(shutdown.force_due(Instant::now() + FORCE_AFTER * 2));
     }
 }
