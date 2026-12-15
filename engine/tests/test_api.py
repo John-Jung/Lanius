@@ -118,6 +118,23 @@ def test_prepare_stop_closes_the_proxy_listener(client) -> None:
         socket.create_connection(("127.0.0.1", port), timeout=2).close()
 
 
+def test_prepare_stop_keeps_the_proxy_closed(client) -> None:
+    """Between the save and the kill, nothing may open the proxy or send again."""
+    engine = client.app.state.engine
+    port = client.get("/api/status").json()["proxy"]["port"]
+    assert client.post("/api/prepare-stop").status_code == 200
+    # A listener, protocol or scope change restarts the proxy like this.
+    async def restart() -> None:
+        await engine.stop()
+        await engine.start()
+
+    client.portal.call(restart)
+    with pytest.raises(OSError):
+        socket.create_connection(("127.0.0.1", port), timeout=2).close()
+    # Replay, and the Fuzzer through it, refuse new sends.
+    assert engine.replay.options is None
+
+
 def test_prepare_stop_refuses_foreign_sites(client) -> None:
     calls: list[bool] = []
 

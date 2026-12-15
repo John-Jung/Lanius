@@ -9,6 +9,7 @@ reads the database it left behind.
 from __future__ import annotations
 
 import contextlib
+import http.client
 import os
 import socket
 import sqlite3
@@ -140,13 +141,16 @@ def _read_after_kill(db_path: Path) -> tuple[set[str], str]:
 
 def test_flushed_captures_survive_a_hard_kill(engine, target) -> None:
     process, api_port, proxy_port, db_path = engine
-    proxied = urllib.request.build_opener(
-        urllib.request.ProxyHandler({"http": f"http://127.0.0.1:{proxy_port}"})
-    )
     paths = [f"/stop-test/{index}" for index in range(5)]
     for path in paths:
-        with proxied.open(f"http://127.0.0.1:{target}{path}", timeout=10) as response:
-            assert response.read() == b"captured"
+        # Straight to the proxy: urllib's ProxyHandler skips it for
+        # 127.0.0.1 on macOS, where the system settings bypass localhost.
+        conn = http.client.HTTPConnection("127.0.0.1", proxy_port, timeout=10)
+        try:
+            conn.request("GET", f"http://127.0.0.1:{target}{path}")
+            assert conn.getresponse().read() == b"captured"
+        finally:
+            conn.close()
 
     assert _shell_prepare_stop(api_port).startswith("HTTP/1.1 200 ")
     # No traffic can arrive between the save and the kill.

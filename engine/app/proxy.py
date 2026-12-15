@@ -378,6 +378,9 @@ class ProxyEngine:
         self.start_error: str | None = None
         self._listener_lock = asyncio.Lock()
         self.project_lock = asyncio.Lock()
+        # Set by prepare_stop: the process is about to be killed, so nothing
+        # may open the proxy or send traffic again.
+        self.stopping = False
         # A saved listener overrides the defaults and the environment, since
         # it is the one a user chose deliberately.
         self._apply_saved_listener()
@@ -736,7 +739,7 @@ class ProxyEngine:
                 chain.append(addon)
 
     async def start(self) -> None:
-        if self.running:
+        if self.running or self.stopping:
             return
         try:
             if self._needs_upstream_bridge():
@@ -1512,21 +1515,27 @@ class ProxyEngine:
         write through a kill (SQLite WAL), so once nothing new can arrive
         and the capture buffers are saved, nothing captured is lost.
 
-        This is a one-way step towards exit: the proxy stays closed. Anything
-        that restarts the proxy (a listener change, for example) opens it
-        again.
+        This is a one-way step towards exit: the proxy stays closed, and
+        neither a restart nor a new Replay or Fuzzer send can open it again.
         """
-        await self.fuzzer.stop_all()
-        await self.replay.cancel_active("Lanius shutting down")
-        # Closes the listening sockets and the browser's live (keep-alive)
-        # connections, so no capture can arrive after the save below.
-        await self._stop_listeners()
-        # The GOST upstream helper is a separate process that an exit would
-        # leave behind (the watchdog exits without a process-group kill).
-        if self._upstream_bridge is not None:
-            await self._upstream_bridge.stop()
-            self._upstream_bridge = None
-        await self.capture.persist_pending()
+        # Refuse new sends at once, before waiting for the lock: Fuzzer
+        # requests also go through Replay, which needs these options.
+        self.stopping = True
+        self.replay.options = None
+        # A listener, protocol or scope change restarts the proxy under this
+        # lock; holding it keeps one from reopening it between the steps.
+        async with self.project_lock:
+            await self.fuzzer.stop_all()
+            await self.replay.cancel_active("Lanius shutting down")
+            # Closes the listening sockets and the browser's live (keep-alive)
+            # connections, so no capture can arrive after the save below.
+            await self._stop_listeners()
+            # The GOST upstream helper is a separate process that an exit would
+            # leave behind (the watchdog exits without a process-group kill).
+            if self._upstream_bridge is not None:
+                await self._upstream_bridge.stop()
+                self._upstream_bridge = None
+            await self.capture.persist_pending()
 
     async def _stop_listeners(self) -> None:
         """Close the listening sockets before shutting the master down.
