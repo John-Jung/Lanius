@@ -237,6 +237,18 @@ def test_compare_endpoint_byte_mode(client) -> None:
     assert data["unchanged"] == 2
 
 
+def test_compare_endpoint_refuses_inputs_that_would_run_for_minutes(client) -> None:
+    """Character diff is quadratic; the Diff tab compares large text itself."""
+    big = "x" * 5_001
+    res = client.post("/api/compare", json={"left": big, "right": "y", "mode": "byte"})
+    assert res.status_code == 413
+    assert client.post(
+        "/api/compare", json={"left": "x" * 5_000, "right": "x" * 4_999, "mode": "byte"}
+    ).status_code == 200
+    words = "w " * 25_001
+    assert client.post("/api/compare", json={"left": words, "right": "w"}).status_code == 413
+
+
 def test_compare_endpoint_rejects_bad_mode(client) -> None:
     res = client.post(
         "/api/compare", json={"left": "a", "right": "b", "mode": "nope"}

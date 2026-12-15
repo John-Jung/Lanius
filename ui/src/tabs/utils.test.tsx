@@ -1,5 +1,6 @@
 /** Decoder + Diff tabs rendered against a mocked engine. */
-import {cleanup, screen, waitFor } from '@testing-library/react';
+import { Activity } from 'react';
+import {act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { renderWithI18n as render, t } from '../test-utils';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -48,21 +49,6 @@ beforeEach(() => {
           },
         );
         return jsonResponse({ input: body.value, steps, output: current });
-      }
-      if (url.endsWith('/api/compare')) {
-        return jsonResponse({
-          mode: body.mode,
-          blocks: [
-            { tag: 'equal', left: 'the', right: 'the' },
-            { tag: 'replace', left: 'quick', right: 'slow' },
-            { tag: 'insert', left: '', right: 'extra' },
-          ],
-          added: 2,
-          removed: 1,
-          unchanged: 1,
-          similarity: 0.5,
-          identical: false,
-        });
       }
       return jsonResponse({});
     }),
@@ -157,30 +143,71 @@ describe('DiffTab', () => {
     await user.click(screen.getByRole('button', { name: t('diff.compare') }));
 
     const diff = await screen.findByTestId('diff');
-    expect(diff.textContent).toContain('quick\u2192slow');
-    expect(diff.textContent).toContain('extra');
-    expect(screen.getByText(t('diff.summary', { added: 2, removed: 1, percent: '50.0' }))).toBeTruthy();
+    expect(diff.textContent).toContain('quick\u2192slow extra');
+    expect(screen.getByText(t('diff.summary', { added: 2, removed: 1, percent: '40.0' }))).toBeTruthy();
   });
 
   it('marks insertions and replacements with classes', async () => {
     const user = userEvent.setup();
     render(<DiffTab />);
+    await user.type(screen.getByLabelText(t('diff.left')), 'a b');
+    await user.type(screen.getByLabelText(t('diff.right')), 'x b c');
     await user.click(screen.getByRole('button', { name: t('diff.compare') }));
     await screen.findByTestId('diff');
     expect(document.querySelectorAll('.diff-replace')).toHaveLength(1);
     expect(document.querySelectorAll('.diff-insert')).toHaveLength(1);
   });
 
-  it('supports byte mode', async () => {
+  it('shows a long unchanged stretch shortened, with its length', async () => {
+    const user = userEvent.setup();
+    render(<DiffTab />);
+    const middle = 'x'.repeat(10_000);
+    fireEvent.change(screen.getByLabelText(t('diff.left')), { target: { value: `a${middle}b` } });
+    fireEvent.change(screen.getByLabelText(t('diff.right')), { target: { value: `c${middle}d` } });
+    await user.selectOptions(screen.getByLabelText(t('diff.mode')), 'byte');
+    await user.click(screen.getByRole('button', { name: t('diff.compare') }));
+    const diff = await screen.findByTestId('diff');
+    expect(diff.textContent).toContain(t('diff.omitted', { count: (8_000).toLocaleString() }));
+    expect(diff.textContent!.length).toBeLessThan(3_000);
+  });
+
+  it('ends the busy state when the tab is left mid-comparison', async () => {
+    const tab = (visible: boolean) => <Activity mode={visible ? 'visible' : 'hidden'}><DiffTab /></Activity>;
+    const { rerender } = render(tab(true));
+    fireEvent.change(screen.getByLabelText(t('diff.left')), { target: { value: 'a b' } });
+    fireEvent.change(screen.getByLabelText(t('diff.right')), { target: { value: 'a c' } });
+    // Leave the tab before the comparison reports; leaving stops it.
+    act(() => {
+      fireEvent.click(screen.getByRole('button', { name: t('diff.compare') }));
+      rerender(tab(false));
+    });
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    act(() => rerender(tab(true)));
+    expect(screen.queryByText(t('diff.comparing'))).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: t('diff.compare') }));
+    expect(await screen.findByTestId('diff')).toBeTruthy();
+  });
+
+  it('refuses texts too large to compare before starting', async () => {
+    const user = userEvent.setup();
+    render(<DiffTab />);
+    fireEvent.change(screen.getByLabelText(t('diff.left')), { target: { value: 'x'.repeat(20_000_001) } });
+    await user.click(screen.getByRole('button', { name: t('diff.compare') }));
+    expect(await screen.findByText(t('diff.tooLarge', { limit: (20_000_000).toLocaleString() }))).toBeTruthy();
+    expect(screen.queryByTestId('diff')).toBeNull();
+  });
+
+  it('compares bytes locally and shows them without added spaces', async () => {
     const user = userEvent.setup();
     render(<DiffTab />);
     await user.selectOptions(screen.getByLabelText(t('diff.mode')), 'byte');
+    await user.type(screen.getByLabelText(t('diff.left')), 'abc');
+    await user.type(screen.getByLabelText(t('diff.right')), 'abd');
     await user.click(screen.getByRole('button', { name: t('diff.compare') }));
-    await screen.findByTestId('diff');
-    const call = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } })
-      .mock.calls.at(-1);
-    expect(call, 'compareTexts should have been called').toBeTruthy();
-    const init = call![1] as RequestInit;
-    expect(JSON.parse(String(init.body)).mode).toBe('byte');
+    const diff = await screen.findByTestId('diff');
+    expect(diff.textContent).toBe('abc\u2192d');
+    // The engine is not involved: a large comparison cannot stall the proxy.
+    const calls = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+    expect(calls.some(([input]) => String(input).includes('/api/compare'))).toBe(false);
   });
 });

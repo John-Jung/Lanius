@@ -2998,10 +2998,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"value": value}
 
+    # difflib is quadratic in the worst case: 20 KB compared by character
+    # took minutes. The Diff tab now compares in the UI; this endpoint stays
+    # for API callers, bounded and off the event loop the proxy runs on.
+    COMPARE_LIMITS = {"byte": 5_000, "word": 50_000}
+
     @app.post("/api/compare")
     async def compare_texts(body: CompareBody) -> dict[str, Any]:
+        limit = COMPARE_LIMITS.get(body.mode)
+        if limit is not None and max(len(body.left), len(body.right)) > limit:
+            raise HTTPException(
+                status_code=413,
+                detail=f"{body.mode} comparison is limited to {limit:,} characters per side",
+            )
         try:
-            return compare(body.left, body.right, body.mode)  # type: ignore[arg-type]
+            return await asyncio.to_thread(compare, body.left, body.right, body.mode)  # type: ignore[arg-type]
         except CodecError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

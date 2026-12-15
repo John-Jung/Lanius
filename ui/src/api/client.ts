@@ -782,32 +782,6 @@ export function decodeChain(
   });
 }
 
-export interface CompareBlock {
-  tag: 'equal' | 'insert' | 'delete' | 'replace';
-  left: string;
-  right: string;
-}
-
-export function compareTexts(
-  left: string,
-  right: string,
-  mode: 'word' | 'byte' = 'word',
-): Promise<{
-  mode: string;
-  blocks: CompareBlock[];
-  added: number;
-  removed: number;
-  unchanged: number;
-  similarity: number;
-  identical: boolean;
-}> {
-  return request('/api/compare', {
-    method: 'POST',
-    headers: JSON_HEADERS,
-    body: JSON.stringify({ left, right, mode }),
-  });
-}
-
 // --- plugins (M7) ---------------------------------------------------------
 
 export function listPlugins(): Promise<{
