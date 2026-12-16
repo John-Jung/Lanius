@@ -21,6 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
+from starlette.middleware.base import RequestResponseEndpoint
 from pydantic import BaseModel, Field
 
 from .. import __version__, charset, startup_progress
@@ -107,6 +108,7 @@ EXPORT_BATCH_SIZE = 200
 # Bearer token MCP clients must send. Absent means no MCP authentication,
 # which is the default. A local secret: never exported or imported.
 MCP_AUTH_TOKEN_SETTING = "mcp_auth_token"
+MCP_ENABLED_SETTING = "mcp_enabled"
 LOCAL_TRUST_SETTINGS = (
     MCP_AUTH_TOKEN_SETTING, TRUSTED_CA_SETTING, TLS_EXCEPTIONS_SETTING, TLS_INSECURE_SETTING,
 )
@@ -575,28 +577,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         return JSONResponse(status_code=500, content={"detail": "Internal Server Error"})
 
+    def mcp_enabled() -> bool:
+        return not settings.disable_mcp and store.get_setting(MCP_ENABLED_SETTING) != "0"
+
     # MCP over streamable HTTP, on the same local-only port (codex.md §10).
-    try:
-        from ..mcp import build_server as build_mcp
-        from ..mcp import transport_security
+    app.state.mcp = None
+    if not settings.disable_mcp:
+        try:
+            from ..mcp import build_server as build_mcp
+            from ..mcp import transport_security
 
-        mcp_server = build_mcp(store, engine)
-        mcp_app = mcp_server.streamable_http_app(
-            transport_security=transport_security()
-        )
-        app.mount("/mcp", mcp_app)
-        app.state.mcp = mcp_server
+            mcp_server = build_mcp(store, engine)
+            mcp_app = mcp_server.streamable_http_app(
+                transport_security=transport_security()
+            )
+            app.mount("/mcp", mcp_app)
+            app.state.mcp = mcp_server
+        except Exception:  # pragma: no cover - MCP is optional
+            logger.warning("MCP server unavailable", exc_info=True)
 
-        @app.middleware("http")
-        async def refuse_mcp_when_disabled(request: Any, call_next: Any) -> Any:
-            """Honour the off switch without rebuilding the app.
-
-            Turning MCP off has to actually stop agents reaching it, not
-            just grey out a checkbox, so the request is refused here.
-            """
-            if not request.url.path.startswith("/mcp"):
-                return await call_next(request)
-            if store.get_setting("mcp_enabled") == "0":
+    @app.middleware("http")
+    async def guard_mcp(request: Request, call_next: RequestResponseEndpoint) -> Response:
+        path = request.url.path
+        if path != "/mcp" and not path.startswith("/mcp/"):
+            return await call_next(request)
+        if settings.disable_mcp:
+            return JSONResponse({"detail": "MCP is disabled at startup"}, status_code=403)
+        if mcp_app is not None:
+            if not mcp_enabled():
                 return JSONResponse(
                     {"detail": "MCP is turned off in Settings"}, status_code=403
                 )
@@ -617,10 +625,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         status_code=401,
                         headers={"WWW-Authenticate": "Bearer"},
                     )
-            return await call_next(request)
-    except Exception:  # pragma: no cover - MCP is optional
-        logger.warning("MCP server unavailable", exc_info=True)
-        app.state.mcp = None
+        return await call_next(request)
     # Two callers, both local. The dev UI (vite) is served over http on a
     # localhost port. The desktop window is not: its documents come from the
     # bundle, so the webview sends "tauri://localhost" on macOS and Linux and
@@ -1585,13 +1590,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"cleared": removed}
 
-    MCP_ENABLED_SETTING = "mcp_enabled"
-
-    def mcp_enabled() -> bool:
-        # On unless explicitly turned off, which is how it has always
-        # behaved; the setting only exists so it can be turned off.
-        return store.get_setting(MCP_ENABLED_SETTING) != "0"
-
     def mcp_state() -> dict[str, Any]:
         server = getattr(app.state, "mcp", None)
         tools: list[dict[str, Any]] = []
@@ -1606,6 +1604,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "available": server is not None,
             "enabled": mcp_enabled(),
+            "startup_disabled": settings.disable_mcp,
             # The UI is behind the API token, so it may show this one to
             # put into a client's configuration.
             "auth_required": token is not None,
@@ -1634,6 +1633,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         or off; ``regenerate_token`` replaces the token, so clients holding
         the old one stop working.
         """
+        if settings.disable_mcp:
+            raise HTTPException(status_code=409, detail="MCP is disabled at startup")
         enabled = payload.get("enabled")
         auth = payload.get("auth")
         regenerate = payload.get("regenerate_token", False)

@@ -6,6 +6,13 @@ traffic, scope, proxy settings and open tabs stay separate. Use **Settings >
 Project > Switch** to return to the chooser. The previous single-database
 workspace remains available as **Previous work**.
 
+Open **Advanced** before starting a project to set the primary proxy bind
+address and port. **Use project listener** restores the project's listener
+configuration for the next start. **Disable MCP at startup** turns off the
+desktop engine's MCP endpoint. The API port in the same panel is the port the
+Lanius window uses to reach the engine. These startup preferences are stored
+on this device.
+
 Use **Save project…** next to **Temporary project** to name the current
 workspace and keep working. The project appears in the chooser with its
 captures, open tabs, settings and browser profile. Closing or switching away

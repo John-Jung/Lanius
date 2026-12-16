@@ -470,6 +470,23 @@ class ProxyEngine:
         if not saved:
             self._persist_listeners()
 
+        if self.settings.startup_proxy is not None:
+            host, port = self.settings.startup_proxy
+            matching = next(
+                (listener for listener in self.listeners
+                 if (listener.host, listener.port) == (host, port)),
+                None,
+            )
+            if matching is not None:
+                self.primary_listener_id = matching.id
+            else:
+                self.listeners = [
+                    ProxyListenerConfig(listener.id, host, port)
+                    if listener.id == primary_id else listener
+                    for listener in self.listeners
+                ]
+            self._sync_primary_settings()
+
     def _primary_listener(self) -> ProxyListenerConfig:
         return next(
             listener
@@ -742,6 +759,8 @@ class ProxyEngine:
         if self.running or self.stopping:
             return
         try:
+            if self.settings.startup_proxy is not None:
+                self._validate_listener_set(self.listeners, self.primary_listener_id)
             if self._needs_upstream_bridge():
                 bridge = UpstreamBridge(self.upstream_hops, self.upstream_credentials)
                 try:

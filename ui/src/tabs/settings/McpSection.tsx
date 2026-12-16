@@ -210,7 +210,9 @@ export function McpSection() {
       <h3>{t('mcp.section')}</h3>
       <p className="muted">{t('mcp.help')}</p>
 
-      {!state.available ? (
+      {state.startup_disabled ? (
+        <p className="muted">{t('mcp.startupDisabled')}</p>
+      ) : !state.available ? (
         <div className="banner error">{t('mcp.unavailable')}</div>
       ) : (
         <>

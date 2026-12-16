@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::State;
 
-use crate::{api_port, engine_command, projects, proxy_port, ProjectSession};
+use crate::{
+    api_port, engine_command, projects, proxy_port, read_desktop_settings, ProjectSession,
+};
 
 /// The engine's own checks bound each step; this only stops a hung process.
 const DOCTOR_TIMEOUT: Duration = Duration::from_secs(60);
@@ -167,6 +169,10 @@ fn run(app: &tauri::AppHandle) -> DoctorReport {
         .arg("--doctor")
         .env("LANIUS_API_PORT", api_port().to_string())
         .env("LANIUS_PROXY_PORT", proxy_port().to_string());
+    read_desktop_settings()
+        .unwrap_or_default()
+        .startup_network
+        .configure_engine(&mut command);
     if let Ok(home) = projects::home() {
         command.env("LANIUS_DATA_DIR", home);
     }

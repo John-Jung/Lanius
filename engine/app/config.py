@@ -56,6 +56,8 @@ class Settings:
     plugin_catalogue_sources: Path = None  # type: ignore[assignment]
     plugin_catalogue_cache: Path = None  # type: ignore[assignment]
     plugin_revocations: Path = None  # type: ignore[assignment]
+    startup_proxy: tuple[str, int] | None = None
+    disable_mcp: bool = False
 
     def __post_init__(self) -> None:
         if self.data_dir is None:
@@ -93,12 +95,16 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
+        startup_host = os.environ.get("LANIUS_STARTUP_PROXY_HOST")
+        startup_port = os.environ.get("LANIUS_STARTUP_PROXY_PORT")
         return cls(
             proxy_host=os.environ.get("LANIUS_PROXY_HOST", "127.0.0.1"),
             proxy_port=int(os.environ.get("LANIUS_PROXY_PORT", "8080")),
+            startup_proxy=(startup_host, int(startup_port)) if startup_host and startup_port else None,
             api_host=os.environ.get("LANIUS_API_HOST", "127.0.0.1"),
             api_port=int(os.environ.get("LANIUS_API_PORT", "12954")),
             api_token=os.environ.get("LANIUS_API_TOKEN", "").strip() or None,
+            disable_mcp=_env_bool("LANIUS_DISABLE_MCP"),
             log_level=os.environ.get("LANIUS_LOG_LEVEL", "info"),
             disable_plugins=_env_bool("LANIUS_DISABLE_PLUGINS"),
             plugin_dev_mode=_env_bool("LANIUS_PLUGIN_DEV_MODE"),

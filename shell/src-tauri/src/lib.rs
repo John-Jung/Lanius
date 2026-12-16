@@ -4,7 +4,7 @@
 //! sidecar process (codex.md §4) and is shut down when the app exits.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -168,10 +168,19 @@ impl EngineInfo {
     /// The local endpoints, before it is known whether we started the
     /// engine ourselves.
     fn local() -> Self {
+        let proxy = read_desktop_settings()
+            .ok()
+            .and_then(|settings| settings.startup_network.proxy)
+            .unwrap_or_else(default_startup_proxy);
+        let proxy_address = if proxy.host.contains(':') {
+            format!("[{}]:{}", proxy.host, proxy.port)
+        } else {
+            format!("{}:{}", proxy.host, proxy.port)
+        };
         Self {
             api_url: format!("http://{API_HOST}:{}", api_port()),
             api_token: api_token().to_string(),
-            proxy: format!("{API_HOST}:{}", proxy_port()),
+            proxy: proxy_address,
             managed: false,
             shell_version: env!("CARGO_PKG_VERSION").to_string(),
         }
@@ -408,6 +417,8 @@ struct DesktopSettings {
     analytics_enabled: bool,
     #[serde(default)]
     analytics_prompted: bool,
+    #[serde(default)]
+    startup_network: StartupNetworkSettings,
 }
 
 impl Default for DesktopSettings {
@@ -417,6 +428,7 @@ impl Default for DesktopSettings {
             lockdown_global: false,
             analytics_enabled: false,
             analytics_prompted: false,
+            startup_network: StartupNetworkSettings::default(),
         }
     }
 }
@@ -485,6 +497,128 @@ fn api_port() -> u16 {
 /// The proxy port this run should use.
 fn proxy_port() -> u16 {
     port_override("LANIUS_PROXY_PORT", DEFAULT_PROXY_PORT)
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct StartupProxy {
+    host: String,
+    port: u16,
+}
+
+impl StartupProxy {
+    fn validate(self, local_api_port: u16) -> Result<Self, String> {
+        if self.port == 0 {
+            return Err("proxy port must be between 1 and 65535".into());
+        }
+        let host = self.host.trim();
+        let host = if host.eq_ignore_ascii_case("localhost") {
+            API_HOST
+        } else {
+            host.strip_prefix('[')
+                .and_then(|address| address.strip_suffix(']'))
+                .unwrap_or(host)
+        };
+        let address = host
+            .parse::<IpAddr>()
+            .map_err(|_| "proxy bind address must be localhost or an IP address")?;
+        let proxy = Self {
+            host: address.to_string(),
+            port: self.port,
+        };
+        if proxy.conflicts_with_api(local_api_port) {
+            return Err(
+                "the proxy listener and local API cannot use the same address and port".into(),
+            );
+        }
+        Ok(proxy)
+    }
+
+    fn conflicts_with_api(&self, local_api_port: u16) -> bool {
+        self.port == local_api_port && matches!(self.host.as_str(), API_HOST | "0.0.0.0" | "::")
+    }
+}
+
+fn default_startup_proxy() -> StartupProxy {
+    StartupProxy {
+        host: std::env::var("LANIUS_PROXY_HOST").unwrap_or_else(|_| API_HOST.to_string()),
+        port: proxy_port(),
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct StartupNetworkSettings {
+    proxy: Option<StartupProxy>,
+    #[serde(default)]
+    disable_mcp: bool,
+}
+
+impl StartupNetworkSettings {
+    fn configure_engine(&self, command: &mut Command) {
+        if let Some(proxy) = &self.proxy {
+            command
+                .env("LANIUS_STARTUP_PROXY_HOST", &proxy.host)
+                .env("LANIUS_STARTUP_PROXY_PORT", proxy.port.to_string());
+        }
+        if self.disable_mcp {
+            command.env("LANIUS_DISABLE_MCP", "1");
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct StartupNetworkState {
+    proxy: Option<StartupProxy>,
+    default_proxy: StartupProxy,
+    disable_mcp: bool,
+    mcp_forced_off: bool,
+}
+
+fn startup_network_state(settings: StartupNetworkSettings) -> StartupNetworkState {
+    let mcp_forced_off = std::env::var("LANIUS_DISABLE_MCP").is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    });
+    StartupNetworkState {
+        proxy: settings.proxy,
+        default_proxy: default_startup_proxy(),
+        disable_mcp: settings.disable_mcp,
+        mcp_forced_off,
+    }
+}
+
+#[tauri::command]
+fn get_startup_network() -> Result<StartupNetworkState, String> {
+    Ok(startup_network_state(
+        read_desktop_settings()?.startup_network,
+    ))
+}
+
+#[tauri::command]
+async fn set_startup_network(
+    network: StartupNetworkSettings,
+    app: tauri::AppHandle,
+) -> Result<StartupNetworkState, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let session = app.state::<ProjectSession>();
+        let active = session.0.lock().expect("project lock");
+        if active.is_some() {
+            return Err("close the project before changing startup network settings".into());
+        }
+        let mut settings = read_desktop_settings()?;
+        settings.startup_network = StartupNetworkSettings {
+            proxy: network
+                .proxy
+                .map(|proxy| proxy.validate(api_port()))
+                .transpose()?,
+            disable_mcp: network.disable_mcp,
+        };
+        save_desktop_settings(&settings)?;
+        Ok(startup_network_state(settings.startup_network))
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 fn engine_command(app: &tauri::AppHandle) -> Option<Command> {
@@ -681,6 +815,10 @@ fn start_engine(
         // Kept so a failed start can say why; the startup Doctor shows it too.
         .stderr(doctor::engine_log());
 
+    read_desktop_settings()
+        .unwrap_or_default()
+        .startup_network
+        .configure_engine(&mut command);
     hide_background_window(&mut command);
 
     // Error reports from both halves land in one directory, and the engine
@@ -1136,6 +1274,14 @@ fn change_api_port(port: u16, app: &tauri::AppHandle) -> Result<EngineInfo, Stri
     }
     // Keep project switches out of the middle of a port change.
     let active = session.0.lock().expect("project lock");
+    if read_desktop_settings()
+        .unwrap_or_default()
+        .startup_network
+        .proxy
+        .is_some_and(|proxy| proxy.conflicts_with_api(port))
+    {
+        return Err("the local API port conflicts with the startup proxy listener".into());
+    }
     let project = active.clone();
     if project.is_some() {
         stop_engine(&engine);
@@ -1750,6 +1896,8 @@ pub fn run() {
             analytics::flush_analytics,
             restart_project_engine,
             set_api_port,
+            get_startup_network,
+            set_startup_network,
             set_window_theme,
             fonts::list_system_fonts,
             open_network_extensions_settings,
@@ -2147,6 +2295,45 @@ mod tests {
         assert_eq!(DEFAULT_API_PORT, 12954);
         assert_eq!(DEFAULT_PROXY_PORT, 8080);
         assert_eq!(API_HOST, "127.0.0.1", "engine stays on loopback");
+    }
+
+    #[test]
+    fn startup_network_settings_are_compatible_with_an_existing_desktop_config() {
+        let settings: DesktopSettings = serde_json::from_str(r#"{"api_port":13123}"#).unwrap();
+        assert_eq!(settings.api_port, 13123);
+        assert!(settings.startup_network.proxy.is_none());
+        assert!(!settings.startup_network.disable_mcp);
+    }
+
+    #[test]
+    fn startup_network_sets_the_proxy_override_and_disables_embedded_mcp() {
+        let proxy = StartupProxy {
+            host: " localhost ".into(),
+            port: 18081,
+        };
+        let proxy = proxy.validate(DEFAULT_API_PORT).unwrap();
+        assert_eq!(proxy.host, API_HOST);
+        assert!(proxy.conflicts_with_api(18081));
+        let network = StartupNetworkSettings {
+            proxy: Some(proxy),
+            disable_mcp: true,
+        };
+        let mut command = Command::new("engine");
+        network.configure_engine(&mut command);
+        let environment: std::collections::BTreeMap<_, _> = command.get_envs().collect();
+        for (key, value) in [
+            ("LANIUS_STARTUP_PROXY_HOST", "127.0.0.1"),
+            ("LANIUS_STARTUP_PROXY_PORT", "18081"),
+            ("LANIUS_DISABLE_MCP", "1"),
+        ] {
+            assert_eq!(
+                environment
+                    .get(std::ffi::OsStr::new(key))
+                    .copied()
+                    .flatten(),
+                Some(std::ffi::OsStr::new(value)),
+            );
+        }
     }
 
     #[test]

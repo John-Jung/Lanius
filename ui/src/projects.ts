@@ -45,6 +45,21 @@ export interface StartupProgress {
   elapsed_ms: number;
 }
 
+export interface StartupProxy {
+  host: string;
+  port: number;
+}
+
+export interface StartupNetworkSettings {
+  proxy: StartupProxy | null;
+  disable_mcp: boolean;
+}
+
+export interface StartupNetworkState extends StartupNetworkSettings {
+  default_proxy: StartupProxy;
+  mcp_forced_off: boolean;
+}
+
 /** Prefix of the shell's refusal when a project needs a schema upgrade. */
 export const MIGRATION_REQUIRED = 'LANIUS_MIGRATION_REQUIRED:';
 
@@ -85,3 +100,6 @@ export const saveTemporaryProject = (id: string, name: string) =>
 export const closeProject = () => invoke<void>('close_project');
 export const runStartupDoctor = () => invoke<StartupDoctorReport>('run_doctor');
 export const getStartupProgress = () => invoke<StartupProgress | null>('startup_progress');
+export const getStartupNetwork = () => invoke<StartupNetworkState>('get_startup_network');
+export const setStartupNetwork = (network: StartupNetworkSettings) =>
+  invoke<StartupNetworkState>('set_startup_network', { network });

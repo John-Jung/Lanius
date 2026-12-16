@@ -166,8 +166,9 @@ SmartScreen warning.
 
 ## Getting started
 
-1. Open Lanius and choose a temporary or named project. The proxy starts on
-   `127.0.0.1:8080`.
+1. Open Lanius and choose a temporary or named project. The default proxy
+   address is `127.0.0.1:8080`. Open **Advanced** before starting to set
+   the primary listener or disable MCP.
 2. Click **Open browser** in the **Proxy** tab. A Chromium browser starts
    already proxied and trusting the CA, and requests appear live as you browse.
 

@@ -187,9 +187,11 @@ def parse_args(argv: list[str] | None = None) -> tuple[Settings, bool, str | Non
     settings = Settings(
         proxy_host=args.proxy_host,
         proxy_port=args.proxy_port,
+        startup_proxy=defaults.startup_proxy,
         api_host=args.api_host,
         api_port=args.api_port,
         api_token=defaults.api_token,
+        disable_mcp=defaults.disable_mcp,
         db_path=args.db_path,
         log_level=args.log_level,
     )

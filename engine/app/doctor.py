@@ -198,7 +198,8 @@ def check_proxy_start() -> dict[str, Any]:
 
 def run(settings: Settings) -> dict[str, Any]:
     checks = [check_runtime(), check_data_dir(settings.data_dir), check_ca(settings.confdir)]
-    checks.append(check_port("proxy_port", settings.proxy_host, settings.proxy_port))
+    proxy_host, proxy_port = settings.startup_proxy or (settings.proxy_host, settings.proxy_port)
+    checks.append(check_port("proxy_port", proxy_host, proxy_port))
     checks.append(check_port("api_port", settings.api_host, settings.api_port))
     if checks[0]["status"] != "error":
         checks.append(check_proxy_start())

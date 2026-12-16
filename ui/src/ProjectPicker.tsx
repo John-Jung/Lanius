@@ -18,6 +18,7 @@ import {
 import './ProjectPicker.css';
 import { UndoableInput } from './components/UndoableText';
 import { StartupDoctor } from './StartupDoctor';
+import { StartupNetworkControls } from './StartupNetworkControls';
 import { Spinner } from './components/Spinner';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { TextPromptDialog } from './components/TextPromptDialog';
@@ -72,6 +73,7 @@ export function ProjectPicker({ onOpen }: { onOpen: (project: Project) => void }
   const [currentPort, setCurrentPort] = useState(new URL(API_BASE).port);
   const [port, setPort] = useState(currentPort);
   const [portNote, setPortNote] = useState(false);
+  const [advancedOpened, setAdvancedOpened] = useState(false);
   const [lockdownGlobal, setLockdownGlobal] = useState<GlobalLockdownStatus | null>(null);
   const [doctorOpen, setDoctorOpen] = useState(false);
   // Remounting the doctor runs it again.
@@ -489,7 +491,9 @@ export function ProjectPicker({ onOpen }: { onOpen: (project: Project) => void }
           </label>
         </section>
 
-        <details className="project-picker-advanced">
+        <details className="project-picker-advanced" onToggle={(event) => {
+          if (event.currentTarget.open) setAdvancedOpened(true);
+        }}>
           <summary>
             {t('startup.advanced')}
             {lockdownGlobal?.enabled && <span className="project-picker-lockdown-status">
@@ -506,6 +510,7 @@ export function ProjectPicker({ onOpen }: { onOpen: (project: Project) => void }
             {t('lockdown.global')}
           </label>
           <p className="muted">{lockdownGlobal?.forced ? t('lockdown.forced') : t('lockdown.globalHelp')}</p>
+          {advancedOpened && <StartupNetworkControls busy={busy} setBusy={setBusy} />}
           <p className="muted">{t('startup.portNotProxy')}</p>
           <div className="project-picker-port">
             <label htmlFor="startup-api-port">{t('mcp.port')}</label>

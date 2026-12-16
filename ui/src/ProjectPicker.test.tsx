@@ -83,6 +83,47 @@ it('lets a user change a busy API/MCP port before opening a project', async () =
   expect(calls.indexOf('set_api_port')).toBeLessThan(calls.indexOf('start_temp_project'));
 });
 
+it('applies a primary proxy address and disables MCP before starting a project', async () => {
+  const default_proxy = { host: '127.0.0.1', port: 8080 };
+  let network: { proxy: typeof default_proxy | null; disable_mcp: boolean } = { proxy: null, disable_mcp: false };
+  const invoke = vi.fn(async (command: string, args?: { network: typeof network }) => {
+    if (command === 'list_projects') return [];
+    if (command === 'get_global_lockdown') return { enabled: false, forced: false };
+    if (command === 'get_startup_network') return { ...network, default_proxy, mcp_forced_off: false };
+    if (command === 'set_startup_network') {
+      network = args!.network;
+      return { ...network, default_proxy, mcp_forced_off: false };
+    }
+    if (command === 'start_temp_project') return {
+      id: 'temp', name: 'Temporary project', temporary: true,
+      dbPath: '/tmp/test.sqlite', lastOpened: 0,
+    };
+    throw new Error(`unexpected command: ${command}`);
+  });
+  Object.defineProperty(window, '__TAURI_INTERNALS__', { configurable: true, value: { invoke } });
+  const onOpen = vi.fn();
+  const user = userEvent.setup();
+  render(<ProjectPicker onOpen={onOpen} />);
+
+  await user.click(screen.getByText(t('startup.advanced')));
+  const host = await screen.findByLabelText(t('startup.proxyHost'));
+  const port = screen.getByLabelText(t('startup.proxyPort'));
+  await user.clear(host);
+  await user.type(host, '127.0.0.2');
+  await user.clear(port);
+  await user.type(port, '18081');
+  await user.click(screen.getByRole('button', { name: t('startup.proxyApply') }));
+  await user.click(await screen.findByRole('checkbox', { name: t('startup.disableMcp') }));
+  await waitFor(() => expect(network).toEqual({
+    proxy: { host: '127.0.0.2', port: 18081 },
+    disable_mcp: true,
+  }));
+  await user.click(screen.getByRole('button', { name: t('startup.tempStart') }));
+  await waitFor(() => expect(onOpen).toHaveBeenCalledOnce());
+  const commands = invoke.mock.calls.map(([command]) => command);
+  expect(commands.lastIndexOf('set_startup_network')).toBeLessThan(commands.indexOf('start_temp_project'));
+});
+
 it('shows what the engine is doing while a project starts', async () => {
   let finish!: (project: unknown) => void;
   let progress: unknown = null;

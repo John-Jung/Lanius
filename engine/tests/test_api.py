@@ -21,7 +21,7 @@ from app.api.server import (
 )
 from app.config import Settings
 from app.content_encoding import decode_content_prefix
-from app.db.store import FlowRecord
+from app.db.store import FlowRecord, FlowStore
 from app.lockdown import PROJECT_SETTING, SCOPE_EGRESS_SETTING
 from app.tls_trust import TRUSTED_CA_SETTING
 from .test_database_import import make_backup
@@ -1880,6 +1880,43 @@ def test_cors_still_refuses_a_remote_origin(client) -> None:
         assert response.headers.get("access-control-allow-origin") is None, (
             f"{origin} must not be allowed to read the engine"
         )
+
+
+def test_startup_network_uses_primary_override_and_leaves_mcp_unmounted(
+    tmp_path, monkeypatch,
+) -> None:
+    from app.main import parse_args
+
+    startup_port = free_port()
+    monkeypatch.setenv("LANIUS_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("LANIUS_MITM_CONFDIR", str(tmp_path / "mitm"))
+    monkeypatch.setenv("LANIUS_STARTUP_PROXY_HOST", "127.0.0.1")
+    monkeypatch.setenv("LANIUS_STARTUP_PROXY_PORT", str(startup_port))
+    monkeypatch.setenv("LANIUS_DISABLE_MCP", "1")
+    settings, _, _ = parse_args(["--api-port", str(free_port())])
+
+    store = FlowStore(settings.db_path)
+    store.batch_settings({"listen_host": "127.0.0.1", "listen_port": "8080", "mcp_enabled": "1"})
+    store.close()
+
+    with mock.patch("app.mcp.build_server") as build_mcp:
+        app = create_app(settings)
+        with TestClient(app, base_url="http://127.0.0.1") as client:
+            proxy = client.get("/api/status").json()["proxy"]
+            assert proxy["host"] == "127.0.0.1"
+            assert proxy["port"] == startup_port
+            assert proxy["running"] is True
+            with socket.create_connection(("127.0.0.1", startup_port), timeout=2):
+                pass
+            mcp = client.get("/api/mcp").json()
+            assert mcp["startup_disabled"] is True
+            assert mcp["enabled"] is False
+            assert mcp["available"] is False
+            assert client.post("/mcp/mcp").status_code == 403
+            assert client.post("/api/mcp", json={"enabled": True}).status_code == 409
+            assert app.state.store.get_setting("mcp_enabled") == "1"
+            assert app.state.store.get_setting("listen_port") == "8080"
+        build_mcp.assert_not_called()
 
 
 def test_mcp_reports_where_to_connect_and_what_it_offers(client) -> None:
