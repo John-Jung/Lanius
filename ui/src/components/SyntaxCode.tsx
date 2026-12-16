@@ -117,7 +117,7 @@ function messageHtml(text: string, headers: SyntaxHeaders, responsePath?: string
 }
 
 /** An editable raw message with inert syntax colours behind the textarea. */
-export function HighlightedEditor({ text, onChange, headers, responsePath, className, containerClassName, readOnly = false, label, historyKey, editorRef, onContextMenu, onSelect, onKeyUp, onMouseUp, showLineEndings = false, wrap = true, highlightPattern, query = '', activeIndex = null }: {
+export function HighlightedEditor({ text, onChange, headers, responsePath, className, containerClassName, readOnly = false, label, historyKey, editorRef, onContextMenu, onSelect, onKeyUp, onMouseUp, showLineEndings = false, wrap = true, highlightPattern, query = '', activeIndex = null, preserveLineEndings = false }: {
   text: string;
   onChange: (text: string) => void;
   headers: SyntaxHeaders;
@@ -137,6 +137,7 @@ export function HighlightedEditor({ text, onChange, headers, responsePath, class
   highlightPattern?: RegExp;
   query?: string;
   activeIndex?: number | null;
+  preserveLineEndings?: boolean;
 }) {
   const highlight = useMemo(() => withLineEndings(markHighlightedHtml(markPatternHighlightedHtml(messageHtml(text, headers, responsePath), highlightPattern), query, activeIndex), showLineEndings, true), [text, headers, responsePath, showLineEndings, highlightPattern, query, activeIndex]);
   const overlay = useRef<HTMLPreElement>(null);
@@ -150,6 +151,7 @@ export function HighlightedEditor({ text, onChange, headers, responsePath, class
       textareaRef={editorRef}
       className={className}
       value={text}
+      preserveLineEndings={preserveLineEndings}
       historyKey={historyKey}
       aria-label={label}
       readOnly={readOnly}

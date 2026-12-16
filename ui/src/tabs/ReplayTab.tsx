@@ -462,6 +462,7 @@ export function ReplayTabView() {
           onContextMenu={editorMenu.open}
           initialView="raw"
           enableFindReplace
+          preserveLineEndings
           extraControls={<RequestShareButtons
             onExport={exportActive}
             onImport={importFromClipboard}

@@ -1,7 +1,7 @@
 /** Renders the real Replay tab against a mocked engine. */
 import { undo } from '@codemirror/commands';
 import { EditorView } from '@codemirror/view';
-import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { fireShortcut, renderWithI18n as render, t, tk, TEST_LOCALE } from '../test-utils';
 import type { Locale } from '../i18n';
 import userEvent from '@testing-library/user-event';
@@ -118,6 +118,7 @@ describe('ReplayTab', () => {
     await user.click(screen.getByRole('button', { name: t('editor.editHexBody') }));
     const hex = await screen.findByRole('textbox', { name: t('replay.hexBody') });
     expect(hex.textContent).toBe('c7 d1');
+    expect(editor().value).toContain('\n\n한');
     expect(vi.mocked(fetch).mock.calls).toEqual(expect.arrayContaining([
       [expect.stringContaining('/api/replay/body-hex'), expect.objectContaining({
         body: expect.stringContaining('"body":"한"'),
@@ -154,6 +155,30 @@ describe('ReplayTab', () => {
     expect(editor().value).toContain('Content-Type: text/plain; charset=euc-kr');
     fireEvent.change(editor(), { target: { value: text } });
     expect(getTabs()[1].bodyHex).toBeNull();
+  });
+
+  it('keeps the raw request visible above an empty hex body and explains where to type', async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ hex: '' }) }) as Response));
+    sendToReplay(flow);
+    render(<ReplayTabView />);
+    const raw = await screen.findByRole('textbox', { name: t('replay.request') }) as HTMLTextAreaElement;
+    const pane = within(raw.closest('.request-editor')! as HTMLElement);
+    await user.click(pane.getByRole('tab', { name: t('detail.view.hex') }));
+    await user.click(pane.getByRole('button', { name: t('editor.editHexBody') }));
+
+    const hex = await pane.findByRole('textbox', { name: t('replay.hexBody') });
+    expect(editor().value).toContain('GET /hello');
+    expect(pane.getByText(t('replay.hexBodyEmpty'))).toBeTruthy();
+    hex.focus();
+    await user.keyboard('41');
+    expect(getTabs()[0].bodyHex).toBe('41');
+    await user.click(pane.getByRole('button', { name: t('editor.viewHex') }));
+    expect(pane.getByText(t('replay.hexBodyActive'))).toBeTruthy();
+    await user.click(pane.getByRole('tab', { name: t('detail.view.raw') }));
+    expect(pane.queryByText(t('replay.hexBodyActive'))).toBeNull();
+    await user.click(pane.getByRole('tab', { name: t('detail.view.parsed') }));
+    expect(pane.queryByText(t('replay.hexBodyActive'))).toBeNull();
   });
 
   it('removes the final hex row and restores its bytes and caret on undo', async () => {
@@ -227,7 +252,7 @@ describe('ReplayTab', () => {
     sendToReplay(flow);
     render(<ReplayTabView />);
     await waitFor(() => expect(editor()).toBeTruthy());
-    const draft = 'POST /edited HTTP/1.1\nHost: echo.test\n\nchanged';
+    const draft = 'POST /edited HTTP/1.1\r\nHost: echo.test\r\n\r\nchanged';
     fireEvent.change(editor(), { target: { value: draft } });
     const sentTarget: { current: FuzzerTarget | null } = { current: null };
     const unsubscribe = subscribeTarget((target) => { sentTarget.current = target; });
@@ -478,13 +503,31 @@ describe('ReplayTab', () => {
     editor().setSelectionRange(original.length, original.length);
 
     await user.type(editor(), 'changed');
-    expect(getTabs()[0].text).toBe(`${original}changed`);
+    expect(getTabs()[0].text).toBe(`${originalStored}changed`);
     fireEvent.keyDown(editor(), { key: 'z', code: 'KeyZ', ctrlKey: true });
     expect(editor().value).toBe(original);
     expect(getTabs()[0].text).toBe(originalStored);
     fireEvent.keyDown(editor(), { key: 'y', code: 'KeyY', ctrlKey: true });
     expect(editor().value).toBe(`${original}changed`);
-    expect(getTabs()[0].text).toBe(`${original}changed`);
+    expect(getTabs()[0].text).toBe(`${originalStored}changed`);
+  });
+
+  it('preserves existing line endings and uses the edited line format for a new break', async () => {
+    const user = userEvent.setup();
+    setTabs([{
+      id: 'newline', title: 'newline', url: 'http://echo.test',
+      text: 'POST /hello HTTP/1.1\r\nHost: echo.test\r\n\r\nalpha\r\nbeta\ngamma',
+      response: null, sending: false, error: null,
+    }]);
+    render(<ReplayTabView />);
+    const raw = await screen.findByRole('textbox', { name: t('replay.request') }) as HTMLTextAreaElement;
+    raw.focus();
+    const at = raw.value.indexOf('\nbeta');
+    raw.setSelectionRange(at, at);
+    await user.keyboard('{Enter}added');
+    expect(getTabs()[0].text).toBe('POST /hello HTTP/1.1\r\nHost: echo.test\r\n\r\nalpha\r\nadded\r\nbeta\ngamma');
+    await user.click(screen.getByRole('button', { name: t('replay.send') }));
+    await waitFor(() => expect(sent).toEqual([expect.objectContaining({ body: 'alpha\r\nadded\r\nbeta\ngamma' })]));
   });
 
   it('browses saved request and response pairs and restores an unsent edit', async () => {

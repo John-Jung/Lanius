@@ -17,6 +17,7 @@ import {
 } from './bodyFormat';
 import { useT } from '../i18n';
 import { HighlightedEditor, HighlightedMessage } from './SyntaxCode';
+import { Split } from './Split';
 import { messageHeaders } from './syntaxLanguage';
 import { CodeDisplayControls } from './CodeDisplayControls';
 import { MarkedText } from './MarkedText';
@@ -52,6 +53,7 @@ export function RequestEditor({
   pluginLocation,
   hexEditor,
   bodyNotice,
+  preserveLineEndings,
 }: {
   /** The raw request text. */
   value: string;
@@ -77,6 +79,7 @@ export function RequestEditor({
   pluginLocation?: PluginMessageLocation;
   hexEditor?: React.ReactNode;
   bodyNotice?: string;
+  preserveLineEndings?: boolean;
 }) {
   const t = useT();
   const allPluginViews = usePluginMessageViews(Boolean(pluginLocation));
@@ -204,11 +207,34 @@ export function RequestEditor({
     else if (searchMode === 'replace' && next !== 'raw') setSearchMode('find');
   };
 
+  const rawEditor = (
+    <HighlightedEditor
+      text={value}
+      headers={headers}
+      onChange={onChange}
+      className={className || 'mono'}
+      containerClassName={`request-highlight-editor${highlightClassName ? ` ${highlightClassName}` : ''}`}
+      label={label}
+      editorRef={activeEditorRef}
+      historyKey={historyKey}
+      preserveLineEndings={preserveLineEndings}
+      onContextMenu={onContextMenu}
+      onSelect={onSelectionChange}
+      onKeyUp={onSelectionChange}
+      onMouseUp={onSelectionChange}
+      showLineEndings={showLineEndings}
+      wrap={wrap}
+      highlightPattern={highlightPattern}
+      query={query}
+      activeIndex={searchMode && matches.length ? currentIndex : null}
+    />
+  );
+
   return (
     <div className="request-editor" ref={rootRef}>
       <div className="request-editor-bar">
         <CodeDisplayControls showLineEndings={showLineEndings} onShowLineEndings={setShowLineEndings}
-          wrap={wrap} onWrap={setWrap} disabled={view === 'hex'} />
+          wrap={wrap} onWrap={setWrap} disabled={view === 'hex' && !editingHex} />
         <div className="view-switch" role="tablist" aria-label={t('editor.views')}>
           {VIEWS.map((option) => (
             <button
@@ -272,7 +298,7 @@ export function RequestEditor({
         />}
       </div>
 
-      {bodyNotice && !editingHex && <p className="request-editor-notice muted">{bodyNotice}</p>}
+      {bodyNotice && view === 'hex' && !editingHex && <p className="request-editor-notice muted">{bodyNotice}</p>}
 
       {searchMode && <MessageSearchBar
         pane={label}
@@ -291,7 +317,15 @@ export function RequestEditor({
         onClose={() => setSearchMode(null)}
       />}
 
-      {editingHex ? hexEditor : pluginView ? (
+      {editingHex ? (
+        <Split
+          direction="vertical"
+          storageKey="lanius.split.request-hex"
+          initial={0.36}
+          first={rawEditor}
+          second={hexEditor}
+        />
+      ) : pluginView ? (
         <PluginMessageView
           // Each document gets its own view, so a late apply cannot land in another.
           key={`${pluginView.id}:${historyKey ?? ''}`}
@@ -304,27 +338,7 @@ export function RequestEditor({
           className={className || 'mono'}
           wrap={wrap}
         />
-      ) : view === 'raw' ? (
-        <HighlightedEditor
-          text={value}
-          headers={headers}
-          onChange={onChange}
-          className={className || 'mono'}
-          containerClassName={`request-highlight-editor${highlightClassName ? ` ${highlightClassName}` : ''}`}
-          label={label}
-          editorRef={activeEditorRef}
-          historyKey={historyKey}
-          onContextMenu={onContextMenu}
-          onSelect={onSelectionChange}
-          onKeyUp={onSelectionChange}
-          onMouseUp={onSelectionChange}
-          showLineEndings={showLineEndings}
-          wrap={wrap}
-          highlightPattern={highlightPattern}
-          query={query}
-          activeIndex={searchMode && matches.length ? currentIndex : null}
-        />
-      ) : (
+      ) : view === 'raw' ? rawEditor : (
         <div className="request-editor-view" onContextMenu={onContextMenu}>
           {view === 'pretty'
             ? <HighlightedMessage className={className || ''} text={shown} headers={headers} showLineEndings={showLineEndings} wrap={wrap} highlightPattern={highlightPattern} query={query} activeIndex={searchMode && matches.length ? currentIndex : null} />

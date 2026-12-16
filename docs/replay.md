@@ -20,7 +20,9 @@ snapshot.
 Choose **Hex > Edit body bytes** in the request editor to edit up to 256 KiB
 of body bytes. Each row shows the body offset, up to 16 hex bytes, and a
 printable ASCII preview. The initial bytes reflect the request's character
-encoding and any content encoding.
+encoding and any content encoding. The raw request editor stays visible
+above the byte editor. For an empty body, click the hex area and type the
+first byte.
 
 Click a byte and type two hex digits. **Overwrite** replaces bytes at the
 caret, and **Insert** adds bytes there. Press the **Insert** key to switch
@@ -29,8 +31,9 @@ or line breaks, and use **Delete** or **Backspace** to remove bytes. Undo and
 redo work with the usual editor shortcuts.
 
 Use **Raw** to edit the request line and headers. Entering a new body in Raw
-switches back to text. Replay sends the edited Hex bytes as the body and
-computes the HTTP message length from them.
+switches back to text. Raw edits preserve existing CRLF and LF line endings,
+and new lines follow the format at the edit. Replay sends the edited Hex bytes
+as the body and computes the HTTP message length from them.
 
 Responses with a valid `Location` header and status 301, 302, 303, 307, or 308
 show **Follow redirect**. Each click sends one more request through the normal

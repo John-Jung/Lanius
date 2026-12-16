@@ -77,7 +77,9 @@ function ByteEditor({ hex, onChange }: { hex: string; onChange: (hex: string) =>
           {t('replay.hexPosition', { offset: offset.toString(16).padStart(8, '0'), count: hex.length / 2 })}
         </span>
       </div>
-      <p className="request-editor-notice muted" id={descriptionId}>{t('replay.hexBodyHelp')}</p>
+      <p className="request-editor-notice muted" id={descriptionId}>
+        {t(hex ? 'replay.hexBodyHelp' : 'replay.hexBodyEmpty')}
+      </p>
       <div className="replay-hex-editor" ref={mount} />
       {error && <p className="banner error" role="alert">{renderMessage(error, t)}</p>}
     </div>

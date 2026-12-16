@@ -6,6 +6,7 @@
  * the same component instance.
  */
 import { useLayoutEffect, useRef } from 'react';
+import { preserveTextareaLineEndings, textareaValue } from './textLineEndings';
 
 const HISTORY_LIMIT = 100;
 const DOCUMENT_LIMIT = 32;
@@ -53,12 +54,6 @@ function editKind(inputType: string): string | null {
   return null;
 }
 
-function domValue(value: string): string {
-  // textarea.value exposes all newlines as LF even if the controlled value
-  // preserves captured HTTP CRLF bytes.
-  return value.replace(/\r\n?/g, '\n');
-}
-
 function getHistory(
   histories: Map<HistoryKey, EditorHistory>,
   key: HistoryKey,
@@ -87,6 +82,7 @@ function useUndoableText<T extends TextControl>(
   historyKey: string | undefined,
   controlRef: React.RefObject<T | null>,
   locked: boolean,
+  preserveLineEndings = false,
 ) {
   const key = historyKey ?? DEFAULT_HISTORY_KEY;
   const historiesRef = useRef(
@@ -133,11 +129,13 @@ function useUndoableText<T extends TextControl>(
 
   const commit = (event: React.ChangeEvent<T>) => {
     const control = event.currentTarget;
-    const next = control.value;
     const history = getHistory(historiesRef.current, key, value);
+    const [selectionStart, selectionEnd] = selection(control);
+    const next = preserveLineEndings
+      ? preserveTextareaLineEndings(history.current.value, control.value, selectionStart)
+      : control.value;
     if (next === history.current.value) return;
 
-    const [selectionStart, selectionEnd] = selection(control);
     const inputType = (event.nativeEvent as InputEvent).inputType ?? '';
     const now = Date.now();
     const kind = editKind(inputType);
@@ -185,7 +183,7 @@ function useUndoableText<T extends TextControl>(
   const rememberSelection = (event: React.SyntheticEvent<T>) => {
     const control = event.currentTarget;
     const history = getHistory(historiesRef.current, key, value);
-    if (control.value !== domValue(history.current.value)) return;
+    if (control.value !== textareaValue(history.current.value)) return;
     const [selectionStart, selectionEnd] = selection(control);
     history.current = { ...history.current, selectionStart, selectionEnd };
   };
@@ -201,6 +199,7 @@ export type UndoableTextareaProps = Omit<
   onValueChange: (value: string) => void;
   historyKey?: string;
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
+  preserveLineEndings?: boolean;
 };
 
 export function UndoableTextarea({
@@ -214,6 +213,7 @@ export function UndoableTextarea({
   onMouseUp,
   readOnly,
   disabled,
+  preserveLineEndings = false,
   ...props
 }: UndoableTextareaProps) {
   const localRef = useRef<HTMLTextAreaElement | null>(null);
@@ -224,12 +224,13 @@ export function UndoableTextarea({
     historyKey,
     textareaRef,
     Boolean(readOnly || disabled),
+    preserveLineEndings,
   );
 
   return <textarea
     {...props}
     ref={textareaRef}
-    value={value}
+    value={preserveLineEndings ? textareaValue(value) : value}
     readOnly={readOnly}
     disabled={disabled}
     onChange={history.commit}

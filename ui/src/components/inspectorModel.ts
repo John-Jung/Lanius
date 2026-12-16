@@ -2,6 +2,7 @@
 
 import { splitMessage } from './bodyFormat';
 import { messageHeaders } from './syntaxLanguage';
+import { textareaOffsetToRaw, textareaValue } from './textLineEndings';
 
 /** Charsets that can be chosen by hand. Names match the engine's. */
 export const INSPECTOR_CHARSETS: [string, string][] = [
@@ -59,18 +60,6 @@ export function isFormValue(original: string, value: string, start?: number): bo
   return isFormBody(raw) && body.includes(value);
 }
 
-/** An offset in the textarea, where every line break is one "\n", as an
- * offset in the stored request, which keeps captured "\r\n". */
-function rawOffset(raw: string, domOffset: number): number {
-  let dom = 0;
-  let index = 0;
-  while (index < raw.length && dom < domOffset) {
-    index += raw[index] === '\r' && raw[index + 1] === '\n' ? 2 : 1;
-    dom += 1;
-  }
-  return index;
-}
-
 /** Replace a textarea selection in the stored request text.
  *
  * Null when the text there is no longer what was selected: the request
@@ -82,12 +71,12 @@ export function replaceSelection(
   selection: { text: string; start: number; end: number },
   value: string,
 ): { text: string; end: number } | null {
-  const start = rawOffset(raw, selection.start);
-  const end = rawOffset(raw, selection.end);
-  if (raw.slice(start, end).replace(/\r\n/g, '\n') !== selection.text) return null;
+  const start = textareaOffsetToRaw(raw, selection.start);
+  const end = textareaOffsetToRaw(raw, selection.end);
+  if (textareaValue(raw.slice(start, end)) !== selection.text) return null;
   return {
     text: raw.slice(0, start) + value + raw.slice(end),
-    end: selection.start + value.replace(/\r\n/g, '\n').length,
+    end: selection.start + textareaValue(value).length,
   };
 }
 

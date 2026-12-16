@@ -1,6 +1,7 @@
 /** Replay state: raw HTTP request text <-> engine send payload. */
 
 import { rawRequest } from '../components/rawHttp';
+import { splitMessage } from '../components/bodyFormat';
 import type { HttpMode, FlowDetail, FlowSummary } from '../api/types';
 import { ParseError } from '../i18n/ParseError';
 import type { Message } from '../i18n/message';
@@ -241,12 +242,8 @@ interface ParsedReplayRequest {
 }
 
 function parseReplayRequest(text: string): ParsedReplayRequest {
-  const normalized = text.replace(/\r\n/g, '\n');
-  const separator = normalized.indexOf('\n\n');
-  const head = (separator === -1 ? normalized : normalized.slice(0, separator))
-    .split('\n')
-    .filter((line) => line.length > 0);
-  const body = separator === -1 ? '' : normalized.slice(separator + 2);
+  const { head: rawHead, body } = splitMessage(text);
+  const head = rawHead.split(/\r?\n/).filter((line) => line.length > 0);
   if (head.length === 0) throw new ParseError('parse.emptyRequest');
 
   const [method, target, httpVersion = 'HTTP/1.1'] = head[0].split(/\s+/);
