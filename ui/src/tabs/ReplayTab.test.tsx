@@ -1,5 +1,7 @@
 /** Renders the real Replay tab against a mocked engine. */
-import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { undo } from '@codemirror/commands';
+import { EditorView } from '@codemirror/view';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { fireShortcut, renderWithI18n as render, t, tk, TEST_LOCALE } from '../test-utils';
 import type { Locale } from '../i18n';
 import userEvent from '@testing-library/user-event';
@@ -11,6 +13,14 @@ import { resetTabs, sendToReplay, getTabs, setTabs } from './replayStore';
 import { AUTO_FOLLOW_REDIRECTS_STORAGE_KEY } from './replayModel';
 import type { FlowSummary } from '../api/types';
 import { resetTarget, subscribeTarget, type FuzzerTarget } from './fuzzerStore';
+
+// jsdom does not provide geometry for the text ranges CodeMirror measures.
+if (!Range.prototype.getClientRects) {
+  Object.defineProperties(Range.prototype, {
+    getClientRects: { value: () => [], configurable: true },
+    getBoundingClientRect: { value: () => new DOMRect(), configurable: true },
+  });
+}
 
 const flow: FlowSummary = {
   id: 'f1',
@@ -106,31 +116,89 @@ describe('ReplayTab', () => {
     });
     await user.click(screen.getAllByRole('tab', { name: t('detail.view.hex') })[0]);
     await user.click(screen.getByRole('button', { name: t('editor.editHexBody') }));
-    const hex = screen.getByRole('textbox', { name: t('replay.hexBody') }) as HTMLTextAreaElement;
-    await waitFor(() => expect(hex.value).toBe('c7 d1'));
+    const hex = await screen.findByRole('textbox', { name: t('replay.hexBody') });
+    expect(hex.textContent).toBe('c7 d1');
     expect(vi.mocked(fetch).mock.calls).toEqual(expect.arrayContaining([
       [expect.stringContaining('/api/replay/body-hex'), expect.objectContaining({
         body: expect.stringContaining('"body":"한"'),
       })],
     ]));
 
-    fireEvent.change(hex, { target: { value: 'ff 0' } });
-    await user.click(screen.getByRole('button', { name: t('replay.send') }));
-    expect(sent).toHaveLength(0);
-    expect(hex.getAttribute('aria-invalid')).toBe('true');
+    expect(screen.getByRole('button', { name: t('replay.hexOverwrite') }).getAttribute('aria-pressed')).toBe('true');
+    hex.focus();
+    await user.keyboard('FF');
+    expect(hex.textContent).toBe('ff d1');
 
-    fireEvent.change(hex, { target: { value: 'FF 00\n80' } });
+    const view = EditorView.findFromDOM(hex);
+    if (!view) throw new Error('Hex editor is not ready');
+    act(() => view.dispatch({ selection: { anchor: view.state.doc.length - 1 } }));
+    await user.keyboard('{Insert}00');
+    expect(screen.getByRole('button', { name: t('replay.hexInsert') }).getAttribute('aria-pressed')).toBe('true');
+    expect(hex.textContent).toBe('ff 00 d1');
+    await user.click(screen.getByRole('button', { name: t('replay.hexOverwrite') }));
+
+    fireEvent.paste(hex, { clipboardData: { getData: () => '8' } });
+    expect(screen.getByRole('alert').textContent).toBe(t('parse.replayBadHex'));
+    expect(hex.textContent).toBe('ff 00 d1');
+
+    fireEvent.paste(hex, { clipboardData: { getData: () => '80' } });
+    expect(hex.textContent).toBe('ff 00 80');
     await user.click(screen.getByRole('button', { name: t('replay.send') }));
-    await waitFor(() => expect(getTabs()[0].history?.[0].bodyHex).toBe('FF 00\n80'));
+    await waitFor(() => expect(getTabs()[0].history?.[0].bodyHex).toBe('ff0080'));
     expect(sent).toEqual([expect.objectContaining({ method: 'POST', body: '', body_hex: 'ff0080' })]);
 
     await user.click(screen.getByRole('button', { name: t('replay.export') }));
     await user.click(screen.getByRole('button', { name: t('replay.import') }));
     await waitFor(() => expect(getTabs()).toHaveLength(2));
-    expect(getTabs()[1].bodyHex).toBe('FF 00\n80');
+    expect(getTabs()[1].bodyHex).toBe('ff0080');
     expect(editor().value).toContain('Content-Type: text/plain; charset=euc-kr');
     fireEvent.change(editor(), { target: { value: text } });
     expect(getTabs()[1].bodyHex).toBeNull();
+  });
+
+  it('removes the final hex row and restores its bytes and caret on undo', async () => {
+    const bodyHex = '41'.repeat(16) + '42';
+    setTabs([{
+      id: 'bytes', title: 'bytes', url: 'http://echo.test',
+      text: 'POST /hello HTTP/1.1\nHost: echo.test\n\n',
+      bodyHex, response: null, sending: false, error: null,
+    }]);
+    render(<ReplayTabView />);
+    fireEvent.click(screen.getAllByRole('tab', { name: t('detail.view.hex') })[0]);
+    fireEvent.click(screen.getByRole('button', { name: t('editor.editHexBody') }));
+    const hex = await screen.findByRole('textbox', { name: t('replay.hexBody') });
+    const view = EditorView.findFromDOM(hex);
+    if (!view) throw new Error('Hex editor is not ready');
+
+    const lastByte = view.state.doc.line(2).from;
+    act(() => view.dispatch({ selection: { anchor: lastByte } }));
+    fireEvent.keyDown(hex, { key: 'Delete' });
+    expect(view.state.doc.lines).toBe(1);
+    expect(getTabs()[0].bodyHex).toBe('41'.repeat(16));
+
+    act(() => { undo(view); });
+    expect(view.state.doc.lines).toBe(2);
+    expect(view.state.selection.main.head).toBe(lastByte);
+    expect(getTabs()[0].bodyHex).toBe(bodyHex);
+  });
+
+  it('lets an incomplete hex draft from an older editor be repaired', async () => {
+    setTabs([{
+      id: 'legacy', title: 'legacy', url: 'http://echo.test',
+      text: 'POST /hello HTTP/1.1\nHost: echo.test\n\n',
+      bodyHex: 'FF 0', response: null, sending: false, error: null,
+    }]);
+    render(<ReplayTabView />);
+    fireEvent.click(screen.getAllByRole('tab', { name: t('detail.view.hex') })[0]);
+    fireEvent.click(screen.getByRole('button', { name: t('editor.editHexBody') }));
+    const repair = await screen.findByRole('textbox', { name: t('replay.hexBody') });
+    expect(repair.getAttribute('aria-invalid')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: t('replay.send') }));
+    expect(sent).toHaveLength(0);
+
+    fireEvent.change(repair, { target: { value: 'FF 00' } });
+    expect(screen.getByRole('textbox', { name: t('replay.hexBody') }).textContent).toBe('ff 00');
+    expect(getTabs()[0].bodyHex).toBe('FF 00');
   });
 
   it('shows the storage omission notice with response headers in raw and preview views', async () => {

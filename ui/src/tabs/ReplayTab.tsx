@@ -1,5 +1,5 @@
 import { HttpModeSelect } from '../components/HttpModeSelect';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 
 import { sendReplayRequest } from '../api/client';
 import {
@@ -39,7 +39,7 @@ import {
 import { ContextMenu, useContextMenu } from '../components/ContextMenu';
 import { useCodegenMenu } from '../components/useCodegenMenu';
 import { RequestEditor } from '../components/RequestEditor';
-import { ReplayHexBodyEditor } from './ReplayHexBodyEditor';
+import { LoadingPane } from '../components/Spinner';
 import { Split } from '../components/Split';
 import { ResponseInspector } from '../components/ResponseInspector';
 import { InspectorPanel } from '../components/InspectorPanel';
@@ -67,6 +67,7 @@ import { RequestShareButtons } from '../components/RequestShareButtons';
 import { useRequestShare } from '../components/useRequestShare';
 
 const CLOSE_UNDO_MS = 8000;
+const ReplayHexBodyEditor = lazy(() => import('./ReplayHexBodyEditor'));
 
 function requestUrl(tab: Pick<ReplayTab, 'url' | 'text'>): string | null {
   try {
@@ -447,15 +448,17 @@ export function ReplayTabView() {
           onChange={editRequestText}
           pluginLocation={hasHexBody ? undefined : 'replay'}
           bodyNotice={hasHexBody ? t('replay.hexBodyActive') : undefined}
-          hexEditor={<ReplayHexBodyEditor
-            key={active.id}
-            text={active.text}
-            bodyHex={active.bodyHex}
-            onChange={(bodyHex) => {
-              const { head, separator } = splitMessage(active.text);
-              editReplayTab(active.id, { bodyHex, text: head + (separator || '\r\n\r\n') });
-            }}
-          />}
+          hexEditor={<Suspense fallback={<LoadingPane />}>
+            <ReplayHexBodyEditor
+              key={active.id}
+              text={active.text}
+              bodyHex={active.bodyHex}
+              onChange={(bodyHex) => {
+                const { head, separator } = splitMessage(active.text);
+                editReplayTab(active.id, { bodyHex, text: head + (separator || '\r\n\r\n') });
+              }}
+            />
+          </Suspense>}
           onContextMenu={editorMenu.open}
           initialView="raw"
           enableFindReplace

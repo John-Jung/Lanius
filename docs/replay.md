@@ -18,13 +18,19 @@ download from freezing the editor or being copied into every autosaved Replay
 snapshot.
 
 Choose **Hex > Edit body bytes** in the request editor to edit up to 256 KiB
-of body bytes.
-The editor starts with the bytes Replay would send from the current text,
-including its character encoding and any content encoding. Enter two hex
-digits per byte, with optional spaces or line breaks. **Raw** edits the
-request line and headers. Entering a new body in Raw switches back to text.
-Replay sends the edited Hex bytes as the body and computes the HTTP
-message length from them.
+of body bytes. Each row shows the body offset, up to 16 hex bytes, and a
+printable ASCII preview. The initial bytes reflect the request's character
+encoding and any content encoding.
+
+Click a byte and type two hex digits. **Overwrite** replaces bytes at the
+caret, and **Insert** adds bytes there. Press the **Insert** key to switch
+modes. You can select a range of bytes to replace it, paste hex with spaces
+or line breaks, and use **Delete** or **Backspace** to remove bytes. Undo and
+redo work with the usual editor shortcuts.
+
+Use **Raw** to edit the request line and headers. Entering a new body in Raw
+switches back to text. Replay sends the edited Hex bytes as the body and
+computes the HTTP message length from them.
 
 Responses with a valid `Location` header and status 301, 302, 303, 307, or 308
 show **Follow redirect**. Each click sends one more request through the normal

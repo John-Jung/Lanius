@@ -1382,6 +1382,79 @@ pre.body,
   flex-direction: column;
   flex: 1;
   min-height: 0;
+  min-width: 0;
+}
+
+.replay-hex-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-alt);
+}
+
+.replay-hex-toolbar .view-switch {
+  margin-left: 0;
+}
+
+.replay-hex-status {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.replay-hex-editor {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  background: var(--bg-sunken);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-mono);
+}
+
+.replay-hex-editor .cm-editor {
+  height: 100%;
+}
+
+.replay-hex-editor .cm-scroller {
+  overflow: auto;
+  font-family: inherit;
+  line-height: 1.55;
+}
+
+.replay-hex-editor .cm-content {
+  flex-grow: 0;
+  min-width: 47ch;
+  padding: 6px 8px;
+}
+
+.replay-hex-editor .cm-line {
+  padding: 0;
+}
+
+.replay-hex-editor .cm-gutters {
+  border-color: var(--border);
+  background: var(--bg-alt);
+  color: var(--muted);
+}
+
+.replay-hex-editor .cm-gutterElement {
+  padding: 0 8px;
+}
+
+.replay-hex-editor .replay-hex-ascii {
+  min-width: 18ch;
+  white-space: pre;
+}
+
+.replay-hex-editor .cm-cursor {
+  border-left-color: var(--fg);
+}
+
+.replay-hex-editor .cm-editor.cm-focused .cm-selectionBackground,
+.replay-hex-editor .cm-selectionBackground {
+  background: var(--accent-dim);
 }
 
 /* Scrolls on its own so a hex dump does not stretch the pane. */

@@ -23,9 +23,9 @@ stop it mid flight, change it, and send it again.
 
 Lanius embeds [mitmproxy](https://mitmproxy.org/) as its engine, so TLS
 interception, HTTP/2 and WebSocket handling are battle tested. Its desktop
-interface adds project-based capture, live editing, request replay with Hex
-body editing, payload fuzzing, encoding and decoding, diffs, plugins, and
-native MCP tools.
+interface adds project-based capture, live editing, request replay with
+overwrite and insert modes for Hex body editing, payload fuzzing, encoding
+and decoding, diffs, plugins, and native MCP tools.
 
 ## Showcase
 
