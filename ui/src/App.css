@@ -8191,6 +8191,7 @@ pre.response-preview-text {
 
 .inspector-decoding select {
   max-width: 100%;
+  min-width: 0;
 }
 
 .inspector-decode-step button {

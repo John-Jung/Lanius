@@ -32,18 +32,19 @@ traffic. In **Filter...**, tick **Hide Replay requests** or **Hide Fuzzer
 requests** to leave them out. Fuzzer requests recorded before this column
 existed are listed as Replay.
 
-## Inspector decoding
+## Inspector text conversion
 
-Select text in a request or response and open **Inspector** to peel its
-encoding layers. **Auto** detects the layers as before; the decoding dropdown
-can instead force URL, Base64, Base64URL, hex, HTML, Unicode or byte escapes,
-gzip, and JWT decoding. Add steps to decode nested values in order, such as
-URL then Base64.
+Select text in a request or response and open **Inspector**. The **Transform**
+menu can encode the selection as hex or percent-encoded URL text using UTF-8.
+Choose **Auto** to detect encoding layers, or choose an explicit decoder for
+URL, Base64, Base64URL, hex, HTML, Unicode or byte escapes, gzip, and JWT.
+Add steps to decode nested values in order, such as URL then Base64.
 
-History remains read-only and offers **Edit in Replay**. In Replay, editing the
-decoded value and choosing **Apply** re-encodes it through the selected steps
-in reverse order while preserving details such as percent-escape case, Base64
-padding, and hex separators.
+Use **Copy** to copy the result. In an editable request, **Replace selection**
+inserts the result of an explicit conversion. To edit a decoded value and
+preserve its encoding, change the text and choose **Apply**. Inspector then
+re-encodes it through the selected steps while preserving details such as
+percent-escape case, Base64 padding, and hex separators.
 
 ## Paging and search
 

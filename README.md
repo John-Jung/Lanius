@@ -67,7 +67,7 @@ the [full showcase](https://lanius.app/showcase) for the guided tour.
     <td width="50%">
       <a href="docs/replay.md"><img src="docs/public/showcase/06-replay-redacted.png" alt="Lanius Replay workspace with request editor, response, and Inspector"></a><br>
       <strong>Replay and inspect</strong><br>
-      Edit captured requests, resend them, follow redirects, and compare responses. Request data is redacted here.
+      Edit and resend captured requests, convert selected text in Inspector, follow redirects, and compare responses. Request data is redacted here.
     </td>
   </tr>
   <tr>

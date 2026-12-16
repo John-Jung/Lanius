@@ -87,6 +87,27 @@ describe('InspectorPanel', () => {
     });
   });
 
+  it('previews UTF-8 encoding and copies the result in a read-only view', async () => {
+    const user = userEvent.setup();
+    render(<InspectorPanel selection={{ text: 'AB 가+' }} request={request} />);
+    const transform = screen.getByRole('combobox', { name: t('inspector.transform') });
+
+    fireEvent.change(transform, { target: { value: 'encode.hex' } });
+    const output = screen.getByRole('textbox', { name: t('inspector.encoded') }) as HTMLTextAreaElement;
+    expect(output.value).toBe('414220eab0802b');
+    expect(output.readOnly).toBe(true);
+
+    await user.selectOptions(transform, 'encode.urlKey');
+    expect(output.value).toBe('AB%20%EA%B0%80%2B');
+    await user.click(screen.getByRole('button', { name: t('editor.copy') }));
+    expect(await navigator.clipboard.readText()).toBe('AB%20%EA%B0%80%2B');
+
+    await user.selectOptions(transform, 'encode.urlAll');
+    expect(output.value).toBe('%41%42%20%EA%B0%80%2B');
+    expect(screen.queryByRole('button', { name: t('inspector.replaceSelection') })).toBeNull();
+    expect(inspectCalls()).toHaveLength(0);
+  });
+
   it('re-reads with a chosen charset and remembers it for the host', async () => {
     render(<InspectorPanel selection={{ text: '%C8%AB' }} request={request} />);
     await screen.findByLabelText(t('inspector.decoded'));
@@ -103,7 +124,7 @@ describe('InspectorPanel', () => {
     render(<InspectorPanel selection={selection} request={request} onApply={onApply} />);
     await screen.findByLabelText(t('inspector.decoded'));
 
-    const first = screen.getByLabelText(t('inspector.decoding')) as HTMLSelectElement;
+    const first = screen.getByLabelText(t('inspector.transform')) as HTMLSelectElement;
     expect(first.value).toBe('auto');
     fireEvent.change(first, { target: { value: 'url' } });
     await waitFor(() => expect(inspectCalls().at(-1)?.body.decode_steps).toEqual(['url']));
@@ -133,7 +154,7 @@ describe('InspectorPanel', () => {
     render(<InspectorPanel selection={{ text: '%C8%AB' }} request={request} />);
     await screen.findByLabelText(t('inspector.decoded'));
 
-    fireEvent.change(screen.getByLabelText(t('inspector.decoding')), {
+    fireEvent.change(screen.getByLabelText(t('inspector.transform')), {
       target: { value: 'url' },
     });
     await userEvent.click(screen.getByRole('button', { name: t('inspector.addDecodeStep') }));
@@ -213,7 +234,7 @@ describe('Inspector in Replay', () => {
     });
     let output = await screen.findByLabelText(t('inspector.decoded'));
     expect(inspectCalls()[0].body.value).toBe('%C8%AB%B1%E6%B5%BF');
-    fireEvent.change(screen.getByLabelText(t('inspector.decoding')), {
+    fireEvent.change(screen.getByLabelText(t('inspector.transform')), {
       target: { value: 'url' },
     });
     await waitFor(() => expect(inspectCalls().at(-1)?.body.decode_steps).toEqual(['url']));
@@ -227,6 +248,37 @@ describe('Inspector in Replay', () => {
       value: '%B1%E8',
       decode_steps: ['url'],
     }));
+  });
+
+  it('replaces a Replay selection with the explicit conversion result', async () => {
+    const user = userEvent.setup();
+    const raw = 'GET /s?q=%C8%AB%B1%E6%B5%BF HTTP/1.1\r\nHost: shop.example.kr\r\n\r\n';
+    setTabs([{
+      id: 'tab', title: 'tab', url: 'http://shop.example.kr',
+      text: raw, response: null, sending: false, error: null,
+    }]);
+    render(<ReplayTabView />);
+    await user.click(screen.getByRole('button', { name: t('inspector.toggleLabel') }));
+    await user.click(screen.getByRole('tab', { name: t('detail.view.raw') }));
+    const editor = screen.getByRole('textbox', { name: t('replay.request') }) as HTMLTextAreaElement;
+    act(() => {
+      editor.focus();
+      editor.setSelectionRange(raw.indexOf('%C8'), raw.indexOf(' HTTP'));
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+
+    const transform = screen.getByRole('combobox', { name: t('inspector.transform') });
+    await user.selectOptions(transform, 'url');
+    await screen.findByRole('textbox', { name: t('inspector.decoded') });
+    expect(getTabs()[0].text).toBe(raw);
+    await user.click(screen.getByRole('button', { name: t('inspector.replaceSelection') }));
+    expect(getTabs()[0].text).toBe(raw.replace('%C8%AB%B1%E6%B5%BF', '홍길동'));
+
+    await user.selectOptions(transform, 'encode.hex');
+    await user.click(screen.getByRole('button', { name: t('inspector.replaceSelection') }));
+    expect(getTabs()[0].text).toBe(raw.replace('%C8%AB%B1%E6%B5%BF', 'ed998deab8b8eb8f99'));
+    expect((transform as HTMLSelectElement).value).toBe('auto');
+    expect(calls.some((call) => call.path.endsWith('/api/inspect/apply'))).toBe(false);
   });
 
   it('can be hidden, and stays hidden', async () => {

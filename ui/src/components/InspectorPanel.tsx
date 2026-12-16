@@ -1,4 +1,4 @@
-/** A side panel that reads the selected text through its encodings.
+/** A side panel that decodes or encodes selected text.
  *
  * Select part of a request or response and the panel shows it decoded:
  * URL encoding, Base64, hex, escapes and the like peeled off, and bytes
@@ -6,11 +6,11 @@
  * row of hex. Where the selection is editable, the decoded text can be
  * changed and applied, and is encoded back the same way it came.
  *
- * The decoding happens in the engine, which has every legacy charset;
- * the browser can decode some of them but encode none.
+ * The engine handles charset detection and writes edits back through the
+ * original encodings. Explicit encoding uses the editor's UTF-8 transforms.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import {
   applyInspect,
@@ -18,8 +18,10 @@ import {
   type InspectRequest,
   type InspectResult,
 } from '../api/client';
+import { copyTextToClipboard } from '../clipboard';
 import { useT } from '../i18n';
 import type { TranslationKey, Translator } from '../i18n';
+import { hexEncode, urlEncodeAll, urlEncodeKey } from './encodeMenu';
 import {
   INSPECTOR_CHARSETS,
   isFormValue,
@@ -61,6 +63,13 @@ const MANUAL_DECODERS = [
   'jwt',
 ] as const;
 const MAX_MANUAL_STEPS = 8;
+const MAX_ENCODING_LENGTH = 1_000_000;
+
+const ENCODERS = [
+  { key: 'encode.hex', encode: hexEncode },
+  { key: 'encode.urlKey', encode: urlEncodeKey },
+  { key: 'encode.urlAll', encode: urlEncodeAll },
+] as const;
 
 function inspectError(t: Translator, error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
@@ -107,12 +116,21 @@ export function InspectorPanel({
   // selection starts clean without an effect having to reset anything.
   const [choice, setChoice] = useState({ text: '', charset: '' });
   const charset = choice.text === text ? choice.charset : '';
-  const [decoding, setDecoding] = useState<{
+  const [transform, setTransform] = useState<{
     text: string;
+    start?: number;
     steps: string[] | null;
+    encoder?: (typeof ENCODERS)[number];
   }>({ text: '', steps: null });
-  const decodeSteps = decoding.text === text ? decoding.steps : null;
-  const inspectKey = JSON.stringify([text, start ?? null, charset, decodeSteps]);
+  const pickedTransform = transform.text === text && transform.start === start ? transform : null;
+  const decodeSteps = pickedTransform?.steps ?? null;
+  const encoder = pickedTransform?.encoder;
+  const encodingTooLarge = Boolean(encoder && text.length > MAX_ENCODING_LENGTH);
+  const encoded = useMemo(
+    () => encoder && !encodingTooLarge ? encoder.encode(text) : null,
+    [encoder, encodingTooLarge, text],
+  );
+  const inspectKey = encoder ? '' : JSON.stringify([text, start ?? null, charset, decodeSteps]);
   const [inspected, setInspected] = useState<{
     key: string;
     result: InspectResult | null;
@@ -127,7 +145,8 @@ export function InspectorPanel({
   const draft = draftState.result === result ? draftState.value : result?.text ?? '';
   const setDraft = (value: string) => setDraftState({ result, value });
   const [applyError, setApplyError] = useState<{ text: string; message: string } | null>(null);
-  const error = applyError?.text === text ? applyError.message : current?.error ?? null;
+  const error = encodingTooLarge ? t('inspector.tooLarge')
+    : applyError?.text === text ? applyError.message : current?.error ?? null;
   const [busy, setBusy] = useState(false);
 
   // Read when the request is sent, not tracked: typing elsewhere in the
@@ -150,7 +169,7 @@ export function InspectorPanel({
   }, []);
 
   useEffect(() => {
-    if (!text) return;
+    if (!text || encoder) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
       inspectValue({
@@ -171,7 +190,7 @@ export function InspectorPanel({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [text, start, charset, decodeSteps, inspectKey, context, t]);
+  }, [text, start, charset, decodeSteps, encoder, inspectKey, context, t]);
 
   const chooseCharset = (value: string) => {
     setChoice({ text, charset: value });
@@ -180,38 +199,53 @@ export function InspectorPanel({
     rememberCharset(host, value || null);
   };
 
-  const chooseFirstDecoder = (value: string) => {
-    setDecoding({
+  const chooseTransform = (value: string) => {
+    const nextEncoder = ENCODERS.find(({ key }) => key === value);
+    setTransform({
       text,
-      steps: value === 'auto' ? null : [value, ...(decodeSteps?.slice(1) ?? [])],
+      start,
+      steps: value === 'auto' || nextEncoder ? null : [value, ...(decodeSteps?.slice(1) ?? [])],
+      encoder: nextEncoder,
     });
     setApplyError(null);
   };
 
   const chooseDecoder = (index: number, value: string) => {
-    setDecoding({
+    setTransform({
       text,
+      start,
       steps: (decodeSteps ?? []).map((step, at) => (at === index ? value : step)),
     });
     setApplyError(null);
   };
 
   const addDecoder = () => {
-    setDecoding({ text, steps: [...(decodeSteps ?? []), 'base64'] });
+    setTransform({ text, start, steps: [...(decodeSteps ?? []), 'base64'] });
     setApplyError(null);
   };
 
   const removeDecoder = (index: number) => {
     const steps = (decodeSteps ?? []).filter((_, at) => at !== index);
-    setDecoding({ text, steps: steps.length > 0 ? steps : null });
+    setTransform({ text, start, steps: steps.length > 0 ? steps : null });
     setApplyError(null);
   };
 
   const canEdit = Boolean(onApply && selection && result?.editable);
   const changed = result?.text != null && draft !== result.text;
+  const output = encoded ?? (result?.text != null ? draft : null);
+  const converted = encoded ?? (decodeSteps ? result?.text : null);
+
+  const replaceConverted = () => {
+    if (busy || !selection || !onApply || converted == null || converted === text || changed) return;
+    if (onApply(selection, converted)) {
+      chooseTransform('auto');
+    } else {
+      setApplyError({ text, message: t('inspector.stale') });
+    }
+  };
 
   const apply = async () => {
-    if (!selection || !onApply || !changed) return;
+    if (!canEdit || busy || !selection || !onApply || !changed) return;
     setBusy(true);
     try {
       const { value } = await applyInspect({
@@ -224,7 +258,7 @@ export function InspectorPanel({
         // Replay selects the replacement after applying it. Carry the manual
         // chain and charset to that new selection so a short value that only
         // decodes when forced does not suddenly fall back to raw Auto output.
-        setDecoding({ text: value, steps: decodeSteps });
+        setTransform({ text: value, start, steps: decodeSteps });
         setChoice({ text: value, charset });
         setApplyError(null);
       } else {
@@ -263,18 +297,23 @@ export function InspectorPanel({
         {selection && (
           <div className="inspector-decoding">
             <label>
-              <span>{t('inspector.decoding')}</span>
+              <span>{t('inspector.transform')}</span>
               <select
-                aria-label={t('inspector.decoding')}
-                value={decodeSteps?.[0] ?? 'auto'}
-                onChange={(event) => chooseFirstDecoder(event.target.value)}
+                aria-label={t('inspector.transform')}
+                value={encoder?.key ?? decodeSteps?.[0] ?? 'auto'}
+                onChange={(event) => chooseTransform(event.target.value)}
               >
                 <option value="auto">{t('inspector.decodeAuto')}</option>
-                {MANUAL_DECODERS.map((kind) => (
-                  <option key={kind} value={kind}>
-                    {t('inspector.decodeOption', { codec: LAYER_LABELS[kind] })}
-                  </option>
-                ))}
+                <optgroup label={t('encode.menu')}>
+                  {ENCODERS.map(({ key }) => <option key={key} value={key}>{t(key)}</option>)}
+                </optgroup>
+                <optgroup label={t('decode.menu')}>
+                  {MANUAL_DECODERS.map((kind) => (
+                    <option key={kind} value={kind}>
+                      {t('inspector.decodeOption', { codec: LAYER_LABELS[kind] })}
+                    </option>
+                  ))}
+                </optgroup>
               </select>
             </label>
             {decodeSteps?.slice(1).map((kind, offset) => {
@@ -360,6 +399,18 @@ export function InspectorPanel({
           </div>
         )}
 
+        {encoded != null && (
+          <>
+            <h4>{t('inspector.encoded')}</h4>
+            <textarea
+              className="inspector-decoded mono"
+              aria-label={t('inspector.encoded')}
+              value={encoded}
+              readOnly
+            />
+          </>
+        )}
+
         {result && result.text != null && (
           <>
             <h4>{t('inspector.decoded')}</h4>
@@ -390,29 +441,44 @@ export function InspectorPanel({
 
         {error && <div className="banner error">{error}</div>}
 
-        {result && result.text != null && result.layers.length > 0 && (
+        {output != null && (
           <div className="inspector-actions">
-            {onApply ? (
-              <>
-                <button type="button" onClick={() => setDraft(result.text ?? '')} disabled={!changed || busy}>
-                  {t('common.reset')}
-                </button>
-                <button
-                  type="button"
-                  className="primary"
-                  onClick={() => void apply()}
-                  disabled={!canEdit || !changed || busy}
-                  title={t('inspector.applyShortcut')}
-                >
-                  {t('inspector.apply')}
-                </button>
-              </>
-            ) : onEditInReplay ? (
-              <>
-                <span className="muted">{t('inspector.readOnly')}</span>
-                <button type="button" onClick={onEditInReplay}>{t('inspector.editInReplay')}</button>
-              </>
-            ) : null}
+            <button type="button" onClick={() => copyTextToClipboard(output, t('menu.copied'))}>
+              {t('editor.copy')}
+            </button>
+            {onApply && converted != null && (
+              <button
+                type="button"
+                className={encoder ? 'primary' : undefined}
+                onClick={replaceConverted}
+                disabled={converted === text || changed || busy}
+              >
+                {t('inspector.replaceSelection')}
+              </button>
+            )}
+            {result && result.layers.length > 0 && (
+              onApply ? (
+                <>
+                  <button type="button" onClick={() => setDraft(result.text ?? '')} disabled={!changed || busy}>
+                    {t('common.reset')}
+                  </button>
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() => void apply()}
+                    disabled={!canEdit || !changed || busy}
+                    title={t('inspector.applyShortcut')}
+                  >
+                    {t('inspector.apply')}
+                  </button>
+                </>
+              ) : onEditInReplay && (
+                <>
+                  <span className="muted">{t('inspector.readOnly')}</span>
+                  <button type="button" onClick={onEditInReplay}>{t('inspector.editInReplay')}</button>
+                </>
+              )
+            )}
           </div>
         )}
       </div>
