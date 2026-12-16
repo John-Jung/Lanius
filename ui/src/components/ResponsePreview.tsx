@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { getResponsePreview } from '../api/client';
+import { getCapturedStylesheets, getResponsePreview } from '../api/client';
 import type { ResponsePreview as PreviewData } from '../api/types';
 import { useT } from '../i18n';
 import { ImagePreview } from './ImagePreview';
 import { matchCount } from './searchHighlight';
 import { MarkedText } from './MarkedText';
 import { markHtmlPreview } from './htmlPreviewSearch';
+import { inlineCapturedStylesheets } from './htmlPreviewStylesheets';
 import { HighlightedBody } from './SyntaxCode';
 import { LoadingPane } from './Spinner';
 import { LARGE_TEXT_THRESHOLD } from './textDocumentModel';
@@ -128,7 +129,7 @@ function PreviewContent({ preview, query, activeIndex, onMatchCount }: {
   if (preview.kind === 'html') {
     // Captured pages are untrusted. The frame has an opaque origin, no script
     // permission, and a CSP that rejects network loads and form submissions.
-    const srcDoc = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}"><style>mark[data-find-index]{background:#ffe36e;color:#17212d}mark.find-current{background:#ff944d;outline:2px solid #b54400;scroll-margin:24px}</style></head><body>${markedHtml?.html || preview.text}</body></html>`;
+    const srcDoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}"><style>mark[data-find-index]{background:#ffe36e;color:#17212d}mark.find-current{background:#ff944d;outline:2px solid #b54400;scroll-margin:24px}</style>${markedHtml?.html || preview.text}`;
     const snippet = activeIndex === null ? null : markedHtml?.snippets[activeIndex];
     return <div className="response-preview-html"><p className="response-preview-note muted">{t('detail.preview.htmlSafety')}</p>
       {snippet && <p className="response-preview-find-snippet mono">{snippet.before}<mark className="find-current">{snippet.match}</mark>{snippet.after}</p>}
@@ -197,6 +198,12 @@ export function ResponsePreview({ flowId, charset, repairMojibake = false, query
     const controller = new AbortController();
     onMatchCount(0);
     getResponsePreview(flowId, charset, repairMojibake, controller.signal)
+      .then(async (data) => {
+        if (cancelled || data.kind !== 'html' || !data.url) return data;
+        const text = await inlineCapturedStylesheets(data.text, data.url, (urls) =>
+          getCapturedStylesheets(flowId, urls, controller.signal).catch(() => ({})));
+        return { ...data, text };
+      })
       .then((data) => { if (!cancelled) setResult({ flowId, charset: charset ?? null, repairMojibake, preview: data }); })
       .catch((cause: unknown) => { if (!cancelled) setResult({ flowId, charset: charset ?? null, repairMojibake, error: cause instanceof Error ? cause.message : String(cause) }); });
     return () => { cancelled = true; controller.abort(); };

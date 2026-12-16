@@ -170,6 +170,41 @@ def test_text_response_preview_includes_syntax_metadata(client) -> None:
     }
 
 
+@pytest.mark.parametrize("source", ["proxy", "replay"])
+def test_html_preview_reads_captured_stylesheets_in_lockdown(client, source) -> None:
+    seed(client, "page", source=source, scheme="https", port=8443, path="/pages/home", query="v=1",
+         started_at=100, response_body=b'<link rel="stylesheet" href="/style.css?v=1">')
+    preview = client.get("/api/flows/page/response-preview").json()
+    assert preview["url"] == "https://example.com:8443/pages/home?v=1"
+
+    style = '@charset "iso-8859-1";\np::before { content: "caf\u00e9" }\n' + "/* captured stylesheet */\n" * 80
+    asset = dict(scheme="https", port=8443, path="/style.css", query="v=1",
+                 response_headers=[("Content-Type", "text/css")])
+    seed(client, "original-css", **asset, started_at=101, response_body=style.encode("latin-1"))
+    seed(client, "new-css", **asset, started_at=200, response_body=b"p { color: blue }")
+    seed(client, "revalidated-css", **asset, started_at=100, status_code=304, response_body=b"")
+    other_css = b"p { color: green }"
+    seed(client, "cdn-css", scheme="https", host="cdn.example.com", port=443, path="/theme",
+         response_headers=[("Content-Type", "text/css"), ("Content-Encoding", "gzip")],
+         response_body=gzip.compress(other_css))
+    seed(client, "not-css", scheme="https", port=8443, path="/fake.css", response_body=b"<p>HTML</p>")
+    seed(client, "partial-css", scheme="https", port=8443, path="/partial.css", response_size=1024,
+         response_headers=[("Content-Type", "text/css")], response_body=b"p { color: red }")
+    seed(client, "oversized-css", scheme="https", port=8443, path="/large.css",
+         response_headers=[("Content-Type", "text/css"), ("Content-Encoding", "gzip")],
+         response_body=gzip.compress(b" " * (1024 * 1024 + 1)))
+
+    client.put("/api/lockdown/project", json={"enabled": True}).raise_for_status()
+    origin = "https://example.com:8443"
+    original, cdn = f"{origin}/style.css?v=1", "https://cdn.example.com/theme"
+    response = client.post("/api/flows/page/response-preview/stylesheets", json={"urls": [
+        original, cdn, f"{origin}/style.css?v=2", "http://example.com:8443/style.css?v=1",
+        f"{origin}/fake.css", f"{origin}/partial.css", f"{origin}/large.css", "https://missing.invalid/style.css",
+    ]})
+    assert response.status_code == 200
+    assert response.json() == {original: style, cdn: other_css.decode()}
+
+
 def test_flow_body_charsets_can_be_overridden_independently(client) -> None:
     request_text = "요청 본문"
     response_text = "日本語の応答"
@@ -219,7 +254,7 @@ def test_flow_detail_repairs_double_encoded_utf8_response_only_when_requested(cl
     preview = client.get(
         "/api/flows/double-utf8/response-preview?repair_mojibake=true"
     ).json()
-    assert preview == {"kind": "html", "text": text}
+    assert preview == {"kind": "html", "text": text, "url": "http://example.com/a"}
 
 
 def test_flow_detail_replaces_only_the_invalid_utf8_sequence(client) -> None:
@@ -469,7 +504,7 @@ def test_response_preview_uses_the_selected_charset(client) -> None:
     preview = client.get(
         "/api/flows/legacy-preview/response-preview?charset=shift_jis"
     ).json()
-    assert preview == {"kind": "html", "text": text}
+    assert preview == {"kind": "html", "text": text, "url": "http://example.com/a"}
 
 
 def test_list_and_filter_flows(client) -> None:

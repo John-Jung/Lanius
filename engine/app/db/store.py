@@ -25,6 +25,7 @@ from dataclasses import asdict, dataclass, field
 from dataclasses import fields as dataclasses_fields
 from pathlib import Path
 from typing import Any, List, Sequence
+from urllib.parse import urlsplit
 
 import logging
 
@@ -1157,6 +1158,37 @@ class FlowStore:
             ).fetchone()
         return bytes(row[0]) if row is not None and row[0] is not None and not row[1] else None
 
+    def captured_stylesheet(
+        self, flow_id: str, url: str, *, max_bytes: int
+    ) -> tuple[bytes, list[tuple[str, str]], str] | None:
+        """Read the complete captured GET closest to the page at this exact URL."""
+        try:
+            parts = urlsplit(url)
+            default_port = {"http": 80, "https": 443}.get(parts.scheme)
+            port = parts.port if parts.port is not None else default_port
+        except ValueError:
+            return None
+        if default_port is None or not parts.hostname or parts.username is not None:
+            return None
+        with self._read_lock:
+            row = self._read_conn.execute(
+                f"SELECT {_RESPONSE_BODY}, flows.response_headers, flows.response_mime FROM flows"
+                " JOIN flows AS page ON page.id = ?"
+                " WHERE flows.scheme = ? AND flows.host = ? AND (flows.port IS ? OR flows.port IS ?)"
+                " AND flows.path = ? AND COALESCE(flows.query, '') = ?"
+                " AND flows.type = 'http' AND flows.method = 'GET'"
+                " AND flows.status_code BETWEEN 200 AND 299 AND flows.status_code != 206"
+                " AND NOT flows.response_body_omitted"
+                f" AND {_RESPONSE_BODY_SIZE} BETWEEN MAX(1, COALESCE(flows.response_size, 0)) AND ?"
+                " ORDER BY ABS(flows.started_at - page.started_at) ASC NULLS LAST,"
+                " flows.started_at DESC, flows.rowid DESC LIMIT 1",
+                (flow_id, parts.scheme, parts.hostname, port, None if port == default_port else port,
+                 parts.path or "/", parts.query, max_bytes),
+            ).fetchone()
+        if row is None:
+            return None
+        return row[0], _load_headers(row[1]) or [], row[2] or ""
+
     def page_charset(self, url: str) -> str | None:
         """The charset of the most recent response captured for this URL.
 
@@ -1164,8 +1196,6 @@ class FlowStore:
         holds it, so this is what the Inspector asks about a Referer.
         None when the page was not captured or says nothing either way.
         """
-        from urllib.parse import urlsplit
-
         try:
             parts = urlsplit(url)
             port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)

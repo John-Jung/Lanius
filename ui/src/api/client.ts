@@ -277,6 +277,15 @@ export function getResponsePreview(
   return request<ResponsePreview>(`/api/flows/${encodeURIComponent(id)}/response-preview${query}`, signal ? { signal } : undefined);
 }
 
+export function getCapturedStylesheets(id: string, urls: string[], signal: AbortSignal): Promise<Record<string, string>> {
+  return request(`/api/flows/${encodeURIComponent(id)}/response-preview/stylesheets`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ urls }),
+    signal,
+  });
+}
+
 export function clearFlows(): Promise<{ ok: boolean }> {
   return request<{ ok: boolean }>('/api/flows', { method: 'DELETE' });
 }

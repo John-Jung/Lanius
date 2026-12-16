@@ -13,7 +13,7 @@ import tempfile
 import time
 from collections.abc import AsyncIterator, Iterable
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
@@ -92,7 +92,13 @@ from ..db.database_import import SQLITE_HEADER, PreparedDatabase, prepare_databa
 from ..events import EventBroker
 from ..processes import list_processes
 from ..proxy import ProxyEngine, ProxyStartError, local_capture_state
-from ..preview import MAX_PREVIEW_BYTES, response_preview
+from ..preview import (
+    MAX_PREVIEW_BYTES,
+    MAX_PREVIEW_STYLESHEETS,
+    MAX_PREVIEW_STYLESHEET_URL,
+    captured_stylesheets,
+    response_preview,
+)
 from .disconnect import until_disconnected
 from .history import history_page
 
@@ -150,6 +156,12 @@ class InterceptRulesPatch(BaseModel):
     intercept_requests: bool | None = None
     intercept_responses: bool | None = None
     host_filter: str | None = None
+
+
+class PreviewStylesheetsBody(BaseModel):
+    urls: list[Annotated[str, Field(max_length=MAX_PREVIEW_STYLESHEET_URL)]] = Field(
+        max_length=MAX_PREVIEW_STYLESHEETS,
+    )
 
 
 class ForwardBody(BaseModel):
@@ -2158,12 +2170,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         record = await asyncio.to_thread(store.get, flow_id)
         if record is None:
             raise HTTPException(status_code=404, detail="flow not found")
-        return await asyncio.to_thread(
+        preview = await asyncio.to_thread(
             response_preview,
             record,
             _display_charset(charset),
             repair_mojibake,
         )
+        if preview["kind"] == "html" and record.host:
+            preview["url"] = codegen.rebuild_url(
+                scheme=record.scheme, host=record.host, port=record.port,
+                path=record.path, query=record.query,
+            )
+        return preview
+
+    @app.post("/api/flows/{flow_id}/response-preview/stylesheets")
+    async def get_preview_stylesheets(flow_id: str, body: PreviewStylesheetsBody) -> dict[str, str]:
+        return await asyncio.to_thread(captured_stylesheets, store, flow_id, body.urls)
 
     @app.get("/api/about")
     async def about() -> dict[str, Any]:

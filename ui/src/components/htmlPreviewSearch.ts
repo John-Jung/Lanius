@@ -1,4 +1,4 @@
-import { defaultTreeAdapter, html, parseFragment, serialize, type DefaultTreeAdapterTypes } from 'parse5';
+import { defaultTreeAdapter, html, parse, serialize, type DefaultTreeAdapterTypes } from 'parse5';
 
 import { findMatches } from './searchHighlight';
 
@@ -13,7 +13,7 @@ interface MatchSnippet {
 /** Search captured HTML as data, before it enters its script-free sandbox. */
 export function markHtmlPreview(source: string, query: string, activeIndex: number | null): { html: string; count: number; snippets: MatchSnippet[] } {
   if (!query) return { html: source, count: 0, snippets: [] };
-  const fragment = parseFragment(source);
+  const document = parse(source, { scriptingEnabled: false });
   const textNodes: DefaultTreeAdapterTypes.TextNode[] = [];
   const visit = (node: DefaultTreeAdapterTypes.Node) => {
     if (node.nodeName === '#text') {
@@ -23,7 +23,7 @@ export function markHtmlPreview(source: string, query: string, activeIndex: numb
     if ('tagName' in node && HIDDEN_TEXT.has(node.tagName)) return;
     if ('childNodes' in node) node.childNodes.forEach(visit);
   };
-  visit(fragment);
+  visit(document);
 
   const visibleText = textNodes.map((node) => node.value).join('');
   const matches = findMatches(visibleText, query);
@@ -61,5 +61,5 @@ export function markHtmlPreview(source: string, query: string, activeIndex: numb
     }
     position = end;
   }
-  return { html: serialize(fragment), count: matches.length, snippets };
+  return { html: serialize(document, { scriptingEnabled: false }), count: matches.length, snippets };
 }

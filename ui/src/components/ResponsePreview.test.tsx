@@ -32,6 +32,45 @@ it('highlights rendered HTML text inside the restricted preview document', async
   expect(document.querySelector('.response-preview-find-snippet mark.find-current')?.textContent).toBe('alpha');
 });
 
+it('inlines only captured stylesheets in document order and keeps preview search working', async () => {
+  const page = `<!doctype html><html class="theme"><head><base href="../assets/">
+    <link rel="stylesheet" href="theme.css?v=1&amp;mode=light#unused" media="screen">
+    <style>p { font-weight: bold }</style>
+    <link rel="stylesheet" href="//cdn.example.com/print.css" media="print">
+    <link rel="alternate stylesheet" href="alternate.css">
+    <link disabled rel="stylesheet" href="disabled.css">
+    <link rel="stylesheet" href="missing.css">
+    </head><body class="article"><p>Hello world</p></body></html>`;
+  const theme = 'https://example.com/assets/theme.css?v=1&mode=light';
+  const print = 'https://cdn.example.com/print.css';
+  const missing = 'https://example.com/assets/missing.css';
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => ({
+    ok: true,
+    json: async () => String(input).endsWith('/stylesheets') ? {
+      [theme]: 'p { color: rebeccapurple; background: url(https://example.com/image.png) }',
+      [print]: 'p::after { content: "</StYlE><p>still CSS</p>" }',
+    } : { kind: 'html', text: page, url: 'https://example.com/pages/home' },
+  }));
+  vi.stubGlobal('fetch', fetchMock);
+  render(<ResponsePreview flowId="html" query="hello" activeIndex={0} />);
+
+  const frame = await screen.findByTitle(t('detail.preview.htmlTitle')) as HTMLIFrameElement;
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(String(fetchMock.mock.calls[1][0])).toContain('/api/flows/html/response-preview/stylesheets');
+  expect(fetchMock.mock.calls[1][1]).toMatchObject({ method: 'POST', body: JSON.stringify({ urls: [theme, print, missing] }) });
+  const rendered = new DOMParser().parseFromString(frame.srcdoc, 'text/html');
+  expect(rendered.documentElement.className).toBe('theme');
+  expect(rendered.body.className).toBe('article');
+  expect(rendered.querySelector('mark.find-current')?.textContent).toBe('Hello');
+  expect(rendered.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content')).toContain("style-src 'unsafe-inline'; img-src data: blob:");
+  expect([...rendered.querySelectorAll('style')].slice(1).map((style) => [style.media, style.textContent])).toEqual([
+    ['screen', 'p { color: rebeccapurple; background: url(https://example.com/image.png) }'],
+    ['', 'p { font-weight: bold }'],
+    ['print', 'p::after { content: "\\3c /StYlE><p>still CSS</p>" }'],
+  ]);
+  expect(rendered.querySelectorAll('link[rel~="stylesheet"], p')).toHaveLength(1);
+});
+
 it('searches displayed CSV cells and reports the visible match count', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => ({
     ok: true,

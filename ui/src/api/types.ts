@@ -114,7 +114,7 @@ export interface FlowBodyPreviewChunk {
 }
 
 export type ResponsePreview =
-  | { kind: 'html'; text: string }
+  | { kind: 'html'; text: string; url?: string }
   | { kind: 'image'; mime: string; data: string }
   | { kind: 'pdf'; data: string }
   | { kind: 'text'; text: string; mime?: string; path?: string | null }

@@ -18,9 +18,13 @@ import zstandard
 
 from . import charset
 from .content_encoding import brotli_prefix, content_encoding
-from .db.store import FlowRecord
+from .db.store import FlowRecord, FlowStore
 
 MAX_PREVIEW_BYTES = 20 * 1024 * 1024
+MAX_PREVIEW_STYLESHEETS = 32
+MAX_PREVIEW_STYLESHEET_URL = 4096
+MAX_PREVIEW_STYLESHEET_BYTES = 1024 * 1024
+MAX_PREVIEW_STYLESHEETS_BYTES = 2 * MAX_PREVIEW_STYLESHEET_BYTES
 MAX_ARCHIVE_ENTRIES = 300
 MAX_ARCHIVE_TEXT = 16 * 1024
 MAX_XML_PART = 12 * 1024 * 1024
@@ -32,34 +36,34 @@ class PreviewTooLarge(ValueError):
     pass
 
 
-def _bounded_zlib(data: bytes, bits: int) -> bytes:
+def _bounded_zlib(data: bytes, bits: int, limit: int) -> bytes:
     decoder = zlib.decompressobj(bits)
-    result = decoder.decompress(data, MAX_PREVIEW_BYTES + 1)
-    if len(result) > MAX_PREVIEW_BYTES or decoder.unconsumed_tail:
+    result = decoder.decompress(data, limit + 1)
+    if len(result) > limit or decoder.unconsumed_tail:
         raise PreviewTooLarge
-    result += decoder.flush(MAX_PREVIEW_BYTES + 1 - len(result))
-    if len(result) > MAX_PREVIEW_BYTES:
+    result += decoder.flush(limit + 1 - len(result))
+    if len(result) > limit:
         raise PreviewTooLarge
     if not decoder.eof:
         raise ValueError("incomplete compressed response")
     return result
 
 
-def _decode_preview(data: bytes, encoding: str | None) -> bytes:
+def _decode_preview(data: bytes, encoding: str | None, limit: int = MAX_PREVIEW_BYTES) -> bytes:
     if not encoding:
         return data
     for coding in reversed([part.strip().lower() for part in encoding.split(",") if part.strip()]):
         if coding in {"identity", "none"}:
             continue
         if coding in {"gzip", "x-gzip"}:
-            data = _bounded_zlib(data, zlib.MAX_WBITS | 16)
+            data = _bounded_zlib(data, zlib.MAX_WBITS | 16, limit)
         elif coding in {"deflate", "x-deflate"}:
             try:
-                data = _bounded_zlib(data, zlib.MAX_WBITS)
+                data = _bounded_zlib(data, zlib.MAX_WBITS, limit)
             except zlib.error:
-                data = _bounded_zlib(data, -zlib.MAX_WBITS)
+                data = _bounded_zlib(data, -zlib.MAX_WBITS, limit)
         elif coding == "br":
-            decoded, cut, finished = brotli_prefix(data, MAX_PREVIEW_BYTES)
+            decoded, cut, finished = brotli_prefix(data, limit)
             if cut:
                 raise PreviewTooLarge
             if not finished:
@@ -67,12 +71,10 @@ def _decode_preview(data: bytes, encoding: str | None) -> bytes:
             data = decoded
         elif coding == "zstd":
             with zstandard.ZstdDecompressor().stream_reader(io.BytesIO(data)) as stream:
-                data = stream.read(MAX_PREVIEW_BYTES + 1)
-            if len(data) > MAX_PREVIEW_BYTES:
-                raise PreviewTooLarge
+                data = stream.read(limit + 1)
         else:
             raise ValueError(f"unsupported content encoding: {coding}")
-        if len(data) > MAX_PREVIEW_BYTES:
+        if len(data) > limit:
             raise PreviewTooLarge
     return data
 
@@ -229,6 +231,37 @@ def _text_body(
     return charset.decode_for_display(
         body, selected, repair_mojibake=repair_mojibake
     ).text
+
+
+def captured_stylesheets(store: FlowStore, flow_id: str, urls: list[str]) -> dict[str, str]:
+    """Return stylesheet text from this project's captures without loading any URLs."""
+    stylesheets: dict[str, str] = {}
+    remaining = MAX_PREVIEW_STYLESHEETS_BYTES
+    for url in dict.fromkeys(urls):
+        if remaining <= 0:
+            break
+        limit = min(MAX_PREVIEW_STYLESHEET_BYTES, remaining)
+        capture = store.captured_stylesheet(flow_id, url, max_bytes=limit)
+        if capture is None:
+            continue
+        raw, headers, mime = capture
+        content_type = next((value for name, value in headers if name.lower() == "content-type"), mime)
+        if content_type.partition(";")[0].strip().lower() != "text/css":
+            continue
+        try:
+            body = _decode_preview(raw, content_encoding(headers), limit)
+        except (TypeError, ValueError, zlib.error, brotli.error, zstandard.ZstdError):
+            continue
+        # A stylesheet may declare its encoding in its first rule or HTTP header.
+        declaration = re.match(rb'@charset "([\w.:+-]+)";', body[:128])
+        if declaration and not charset.charset_from_headers(content_type):
+            content_type += f"; charset={declaration[1].decode('ascii')}"
+        text = _text_body(body, content_type, None)
+        size = len(text.encode("utf-8"))
+        if size <= limit:
+            stylesheets[url] = text
+            remaining -= size
+    return stylesheets
 
 
 def _csv_preview(
