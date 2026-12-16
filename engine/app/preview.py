@@ -49,9 +49,11 @@ def _bounded_zlib(data: bytes, bits: int, limit: int) -> bytes:
     return result
 
 
-def _decode_preview(data: bytes, encoding: str | None, limit: int = MAX_PREVIEW_BYTES) -> bytes:
+def _decode_preview(data: bytes, encoding: str | None, limit: int | None = None) -> bytes:
     if not encoding:
         return data
+    if limit is None:
+        limit = MAX_PREVIEW_BYTES
     for coding in reversed([part.strip().lower() for part in encoding.split(",") if part.strip()]):
         if coding in {"identity", "none"}:
             continue
