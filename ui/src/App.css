@@ -8076,6 +8076,19 @@ pre.response-preview-text {
 }
 
 .compact-actions input { min-width: 220px; }
+.compact-actions .compact-checkbox { min-width: 0; }
+
+.compact-body-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.compact-body-filters label {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+}
 
 .compact-section h4 { margin: 24px 0 6px; }
 

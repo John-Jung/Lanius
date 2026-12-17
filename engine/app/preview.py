@@ -286,6 +286,8 @@ def response_preview(
     repair_mojibake: bool = False,
 ) -> dict[str, Any]:
     """Return a preview model, never executable captured content."""
+    if record.response_body_removed:
+        return {"kind": "unavailable", "reason": "body_removed"}
     if record.response_body_omitted:
         return {"kind": "unavailable", "reason": "media_body_omitted"}
     if record.type != "http" or record.response_body is None:

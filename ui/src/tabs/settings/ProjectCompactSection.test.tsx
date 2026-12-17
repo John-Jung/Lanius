@@ -1,6 +1,6 @@
 /** Cleanup previews and confirms the exact targets before removing requests. */
 
-import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -53,6 +53,78 @@ it('selects out-of-scope traffic and sends only that target after confirmation',
     operation_id: expect.any(String),
     sites: [{ scheme: 'https', host: 'noise.test', port: 443, flows: 3 }],
   });
+});
+
+it('binds response cleanup to the preview, includes the end date and offers page reuse on a full disk', async () => {
+  const token = 'a'.repeat(64);
+  const callsByPath: { path: string; body: unknown }[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    if (init?.method === 'POST') callsByPath.push({ path, body: JSON.parse(String(init.body)) });
+    const body = path.endsWith('/responses/preview')
+      ? { token, flows: 2, body_bytes: 4096, reclaimable_body_bytes: 2048, vacuum_available_bytes: 1, vacuum_required_bytes: 4096 }
+      : path.endsWith('/responses')
+        ? { removed: 2, reclaimed_bytes: 0, reclaim_error: null }
+        : path.includes('/progress')
+          ? { active: false }
+          : { db_bytes: 4096, reclaimable_bytes: 0, total_flows: 5, sites: targets };
+    return { ok: true, json: async () => body } as Response;
+  }));
+  const user = userEvent.setup();
+  render(<ProjectCompactSection />);
+  fireEvent.change(screen.getByLabelText(t('compact.bodies.from')), { target: { value: '2026-03-07' } });
+  fireEvent.change(screen.getByLabelText(t('compact.bodies.through')), { target: { value: '2026-03-08' } });
+  await user.selectOptions(screen.getByLabelText(t('compact.bodies.type')), 'png-jpg-webp');
+  await user.click(screen.getByRole('button', { name: t('compact.bodies.preview') }));
+  const estimate = t('compact.bodies.estimate', { flows: '2', bytes: '2.0 KB' });
+  await screen.findByText(estimate);
+  const filters = {
+    start_at: new Date(2026, 2, 7).getTime() / 1000,
+    end_before: new Date(2026, 2, 9).getTime() / 1000,
+    content: 'png-jpg-webp',
+    min_bytes: 1,
+    keep_bookmarks: true,
+  };
+  expect(callsByPath[0].body).toEqual(filters);
+  expect(screen.getByLabelText(t('compact.bodies.reclaim'))).toHaveProperty('disabled', true);
+  await user.click(screen.getByRole('button', { name: t('compact.bodies.delete') }));
+  const dialog = screen.getByRole('dialog', { name: t('compact.bodies.confirmTitle') });
+  expect(callsByPath).toHaveLength(1);
+  await user.click(within(dialog).getByRole('button', { name: t('compact.bodies.delete') }));
+  await screen.findByText(t('compact.bodies.removed', { flows: '2' }), { selector: 'p[role="status"]' });
+  expect(callsByPath[1].body).toEqual({
+    filters, token, flows: 2, reclaim: false, operation_id: expect.any(String),
+  });
+});
+
+it('changes project search indexing only after confirmation', async () => {
+  let indexBodies = true;
+  const updates: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    if (path.endsWith('/search-index') && init?.method === 'PATCH') {
+      const update = JSON.parse(String(init.body));
+      updates.push(update);
+      indexBodies = update.index_bodies;
+      return { ok: true, json: async () => ({ index_bodies: indexBodies, changed: true }) } as Response;
+    }
+    const body = path.includes('/progress')
+      ? { active: false }
+      : { db_bytes: 4096, reclaimable_bytes: 0, total_flows: 5, sites: targets, search_index_bodies: indexBodies };
+    return { ok: true, json: async () => body } as Response;
+  }));
+  const user = userEvent.setup();
+  render(<ProjectCompactSection />);
+  const disable = await screen.findByRole('button', { name: t('compact.index.disable') });
+  expect(disable.getAttribute('title')).toBe(t('compact.index.disableHelp'));
+  expect(disable.getAttribute('aria-description')).toBe(t('compact.index.disableHelp'));
+  await user.click(disable);
+  const dialog = screen.getByRole('dialog', { name: t('compact.index.disable') });
+  expect(updates).toHaveLength(0);
+  await user.click(within(dialog).getByRole('button', { name: t('compact.index.rebuild') }));
+  await screen.findByRole('button', { name: t('compact.index.enable') });
+  await screen.findByText(t('compact.index.metadataSaved'), { selector: 'p[role="status"]' });
+  expect(updates).toEqual([{ index_bodies: false, operation_id: expect.any(String) }]);
 });
 
 function progressSnapshot(path: string, overrides: Record<string, unknown> = {}) {

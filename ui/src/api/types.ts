@@ -67,6 +67,7 @@ export interface FlowDetail extends FlowSummary {
   request_body: string | null;
   response_headers: [string, string][] | null;
   response_body: string | null;
+  response_body_removed?: boolean;
   /** Raw bytes retained in the project and included in this bounded view. */
   request_body_captured_size?: number;
   response_body_captured_size?: number;
@@ -248,6 +249,7 @@ export interface EngineStatus {
     active_listeners?: number;
   };
   flows: number;
+  search_index_bodies?: boolean;
   subscribers: number;
   db_path: string;
   intercept: InterceptRules;
@@ -288,6 +290,8 @@ export type EngineEvent =
   | { type: 'flow.request' | 'flow.response_headers' | 'flow.response' | 'flow.error'; data: FlowSummary }
   | { type: 'flow.annotation'; data: { id: string; bookmarked: boolean; annotation_color: HistoryColor | null } }
   | { type: 'flows.cleared'; data: Record<string, never> }
+  | { type: 'flows.responses_removed'; data: { count: number } }
+  | { type: 'search_index.changed'; data: { index_bodies: boolean } }
   | { type: 'project.imported'; data: { flows: number; scope: number; workspace: number } }
   | { type: 'intercept.paused'; data: PausedFlow }
   | { type: 'intercept.resolved'; data: { id: string; action: string } }
@@ -358,6 +362,8 @@ export interface FlowFilters {
   method?: string;
   statusCode?: number;
   search?: string;
+  /** Scan stored HTTP bodies for this explicit search. */
+  searchBodies?: boolean;
   /** Checkbox filters: several at once, rather than a single choice. */
   methods?: string[];
   /** By class (2 for 2xx), because that is the useful unit. */

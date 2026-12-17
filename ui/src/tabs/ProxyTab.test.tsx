@@ -82,6 +82,7 @@ let clearResponse: Promise<Response> | null = null;
 let paginateHistory = false;
 let importedHistory = false;
 let searchResponse: Promise<Response> | null = null;
+let indexBodies = true;
 let flowPageResponse: Promise<Response> | null = null;
 let calls: { url: string; method: string; body?: unknown; signal?: AbortSignal | null }[] = [];
 
@@ -97,6 +98,7 @@ beforeEach(() => {
   paginateHistory = false;
   importedHistory = false;
   searchResponse = null;
+  indexBodies = true;
   flowPageResponse = null;
   MockSocket.instances = [];
   vi.stubGlobal('WebSocket', MockSocket as unknown as typeof WebSocket);
@@ -138,6 +140,7 @@ beforeEach(() => {
           version: '0.1.0',
           proxy: { running: true, host: '127.0.0.1', port: 8080 },
           flows: 1,
+          search_index_bodies: indexBodies,
           subscribers: 1,
           db_path: '/tmp/x.sqlite',
         });
@@ -888,6 +891,28 @@ describe('ProxyTab', () => {
     await waitFor(() => expect(
       screen.queryByRole('status', { name: t('proxy.searching') }),
     ).toBeNull());
+  });
+
+  it('scans bodies after an explicit click and returns to metadata when the term changes', async () => {
+    indexBodies = false;
+    const user = userEvent.setup();
+    render(<ProxyTab />);
+    const input = await screen.findByPlaceholderText(t('proxy.searchMetadataPlaceholder'));
+    const button = screen.getByRole('button', { name: t('proxy.searchBodies') });
+    expect(button).toHaveProperty('disabled', true);
+    await user.type(input, 'needle');
+    const queries = () => calls.filter(({ url }) => url.includes('/api/flows?'))
+      .map(({ url }) => new URL(url).searchParams);
+    await waitFor(() => expect(queries().at(-1)?.get('search')).toBe('needle'));
+    expect(queries().at(-1)?.has('search_bodies')).toBe(false);
+
+    await user.click(button);
+    await waitFor(() => expect(queries().at(-1)?.get('search_bodies')).toBe('true'));
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    await user.type(input, 's');
+    await waitFor(() => expect(queries().at(-1)?.get('search')).toBe('needles'));
+    expect(queries().at(-1)?.has('search_bodies')).toBe(false);
+    expect(button.getAttribute('aria-pressed')).toBe('false');
   });
 
   it('shows search progress for a manual refresh of searched history', async () => {

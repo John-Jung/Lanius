@@ -42,20 +42,20 @@ def _body_text(raw: bytes | None, headers: list[tuple[str, str]]) -> str:
     return charset.decode_body(content_type, shown)
 
 
-def _snapshot_text(raw: str | None) -> str:
+def _snapshot_text(raw: str | None, *, include_body: bool = True) -> str:
     if not raw:
         return ""
     try:
         item = json.loads(raw)
         headers = [(str(k), str(v)) for k, v in item.get("headers", [])]
-        body = base64.b64decode(item.get("body") or "", validate=True)
+        body = base64.b64decode(item.get("body") or "", validate=True) if include_body else None
         return "\n".join([
             *(str(item.get(key) or "") for key in ("method", "host", "path")),
             *(f"{key}: {value}" for key, value in headers),
             _body_text(body, headers),
         ])
-    except (TypeError, ValueError, KeyError):
-        return raw
+    except (AttributeError, TypeError, ValueError, KeyError):
+        return raw if include_body else ""
 
 
 def _request_urls(scheme: object, host: object, port: object,
@@ -72,7 +72,7 @@ def _request_urls(scheme: object, host: object, port: object,
     return urls
 
 
-def search_text(*values: object) -> str:
+def search_text(*values: object, include_snapshot_bodies: bool = True) -> str:
     (method, host, path, query, request_headers, request_body,
      response_headers, response_body, comment, reason, error,
      request_original, request_auto_modified, scheme, port, http_version,
@@ -90,13 +90,17 @@ def search_text(*values: object) -> str:
         *(f"{key}: {value}" for key, value in resp_headers),
         _body_text(request_body if isinstance(request_body, bytes) else None, req_headers),
         _body_text(response_body if isinstance(response_body, bytes) else None, resp_headers),
-        _snapshot_text(request_original if isinstance(request_original, str) else None),
-        _snapshot_text(request_auto_modified if isinstance(request_auto_modified, str) else None),
+        _snapshot_text(request_original if isinstance(request_original, str) else None,
+                       include_body=include_snapshot_bodies),
+        _snapshot_text(request_auto_modified if isinstance(request_auto_modified, str) else None,
+                       include_body=include_snapshot_bodies),
     ]).replace("\x00", "\n").casefold()
 
 
 def register_functions(conn: sqlite3.Connection) -> None:
     conn.create_function("lanius_flow_search_text", 21, search_text, deterministic=True)
+    conn.create_function("lanius_flow_search_metadata", 21,
+                         lambda *values: search_text(*values, include_snapshot_bodies=False), deterministic=True)
 
 
 def candidate_query(folded: str) -> str | None:
@@ -141,13 +145,18 @@ DROP_SEARCH = (
 )
 
 
-def _search_expression(flow: str) -> str:
-    bounded = f"CASE WHEN length({{body}}) <= {MAX_INDEX_BODY_BYTES} THEN {{body}} END"
-    fields = {
-        "request_body": bounded.format(body=f"{flow}.request_body"),
-        "response_body": response_body_sql(bounded, flow=flow),
-    }
-    return "lanius_flow_search_text(" + ", ".join(
+def search_expression(flow: str, *, index_bodies: bool = True) -> str:
+    if index_bodies:
+        bounded = f"CASE WHEN length({{body}}) <= {MAX_INDEX_BODY_BYTES} THEN {{body}} END"
+        fields = {
+            "request_body": bounded.format(body=f"{flow}.request_body"),
+            "response_body": response_body_sql(bounded, flow=flow),
+        }
+        function = "lanius_flow_search_text"
+    else:
+        fields = {"request_body": "NULL", "response_body": "NULL"}
+        function = "lanius_flow_search_metadata"
+    return f"{function}(" + ", ".join(
         fields.get(field, f"{flow}.{field}") for field in _FIELDS.split(", ")
     ) + ")"
 
@@ -157,17 +166,49 @@ def _search_expression(flow: str) -> str:
 CREATE_SEARCH = (
     "CREATE VIRTUAL TABLE flow_search USING fts5(text, tokenize='trigram', detail=none, columnsize=0)",
     f"""CREATE TRIGGER flow_search_insert AFTER INSERT ON flows BEGIN
-        INSERT INTO flow_search(rowid, text) VALUES (NEW.rowid, {_search_expression('NEW')});
+        INSERT INTO flow_search(rowid, text) VALUES (NEW.rowid, {search_expression('NEW')});
     END""",
     MIGRATION[3],
     f"""CREATE TRIGGER flow_search_update AFTER UPDATE ON flows BEGIN
         DELETE FROM flow_search WHERE rowid = OLD.rowid;
-        INSERT INTO flow_search(rowid, text) VALUES (NEW.rowid, {_search_expression('NEW')});
+        INSERT INTO flow_search(rowid, text) VALUES (NEW.rowid, {search_expression('NEW')});
     END""",
 )
 
 REINDEX_RANGE_SQL = (
     "INSERT OR REPLACE INTO flow_search(rowid, text) "
-    f"SELECT rowid, {_search_expression('flows')} FROM flows "
+    f"SELECT rowid, {search_expression('flows')} FROM flows "
     "WHERE rowid BETWEEN ? AND ? AND response_body_id IS NULL"
+)
+
+
+SEARCH_INDEX_MODE_SQL = "SELECT index_bodies FROM history_search_settings WHERE singleton = 1"
+
+
+def _configured_search_expression(flow: str) -> str:
+    return (
+        f"CASE WHEN ({SEARCH_INDEX_MODE_SQL}) THEN {search_expression(flow)}"
+        f" ELSE {search_expression(flow, index_bodies=False)} END"
+    )
+
+
+_CONFIGURED_INSERT = f"""CREATE TRIGGER flow_search_insert AFTER INSERT ON flows BEGIN
+    INSERT INTO flow_search(rowid, text) VALUES (NEW.rowid, {_configured_search_expression('NEW')});
+END"""
+_CONFIGURED_UPDATE = f"""CREATE TRIGGER flow_search_update AFTER UPDATE ON flows BEGIN
+    DELETE FROM flow_search WHERE rowid = OLD.rowid;
+    INSERT INTO flow_search(rowid, text) VALUES (NEW.rowid, {_configured_search_expression('NEW')});
+END"""
+
+CREATE_CONFIGURED_SEARCH = (CREATE_SEARCH[0], _CONFIGURED_INSERT, CREATE_SEARCH[2], _CONFIGURED_UPDATE)
+SEARCH_MODE_MIGRATION = (
+    """CREATE TABLE history_search_settings (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        index_bodies INTEGER NOT NULL CHECK (index_bodies IN (0, 1))
+    )""",
+    "INSERT INTO history_search_settings(singleton, index_bodies) VALUES (1, 1)",
+    "DROP TRIGGER flow_search_insert",
+    "DROP TRIGGER flow_search_update",
+    _CONFIGURED_INSERT,
+    _CONFIGURED_UPDATE,
 )

@@ -8,6 +8,7 @@ mitmproxy asyncio loop must go through :mod:`app.db.async_store` (or
 from __future__ import annotations
 
 import base64
+from array import array
 from bisect import bisect_right
 import contextlib
 import ipaddress
@@ -15,6 +16,7 @@ import json
 import math
 import os
 import re
+import shutil
 import sqlite3
 import stat
 import tempfile
@@ -45,9 +47,17 @@ class HistoryQueryCancelled(Exception):
     """The requesting client no longer needs this history page."""
 
 from .database_import import validate_project_state
+from .compact_bodies import BodyCleanupFilter, BodyCleanupPreview, preview_bodies
 from .response_bodies import is_static_response, response_body_sql, share_response_body
 from .schema import migrate
-from .search_index import CREATE_SEARCH, DROP_SEARCH, candidate_query
+from .search_index import (
+    CREATE_CONFIGURED_SEARCH,
+    DROP_SEARCH,
+    SEARCH_INDEX_MODE_SQL,
+    candidate_query,
+    register_functions as register_search_functions,
+    search_expression,
+)
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -161,6 +171,7 @@ class FlowRecord:
     modified: bool = False
     request_body_omitted: bool = False
     response_body_omitted: bool = False
+    response_body_removed: bool = False
 
     def summary(self) -> dict[str, Any]:
         """Lightweight dict for list views / WS events (no bodies)."""
@@ -402,7 +413,7 @@ _COLUMNS = (
     " status_code, reason, response_headers, response_body, response_size,"
     " response_mime, completed_at, duration_ms, error, source, comment,"
     " request_original, request_auto_modified, auto_modified, modified, request_body_omitted, response_body_omitted,"
-    " request_number, http_mode, upstream_http_version, response_http_version"
+    " request_number, http_mode, upstream_http_version, response_http_version, response_body_removed"
 )
 # Rows from before schema 16 have no stored number; theirs is the rowid.
 _FLOW_SELECT_COLUMNS = _COLUMNS.replace(
@@ -567,6 +578,7 @@ class FlowStore:
             self._history_conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
             self._history_conn.row_factory = sqlite3.Row
             self._history_conn.execute("PRAGMA query_only=ON")
+            register_search_functions(self._history_conn)
 
     def close(self) -> None:
         if self._history_conn is not self._conn:
@@ -663,7 +675,8 @@ class FlowStore:
     def _upsert_uncommitted(self, record: FlowRecord) -> int:
         request_number = record.request_number
         existing = self._conn.execute(
-            "SELECT COALESCE(request_number, rowid) AS request_number FROM flows WHERE id = ?",
+            "SELECT COALESCE(request_number, rowid) AS request_number, response_body_removed"
+            " FROM flows WHERE id = ?",
             (record.id,),
         ).fetchone()
         if existing is not None and existing["request_number"] is not None:
@@ -695,12 +708,14 @@ class FlowStore:
                 "SET next_value = MAX(next_value, ?) WHERE singleton = 1",
                 (request_number + 1,),
             )
-        body = record.response_body
+        removed = record.response_body_removed or bool(existing and existing["response_body_removed"])
+        omitted = removed or record.response_body_omitted
+        body = None if removed else record.response_body
         body_id = None
         if body and is_static_response(
             record.type, record.method, record.status_code, record.path,
             _content_type(record.response_headers) or record.response_mime,
-            len(body), record.response_body_omitted,
+            len(body), omitted,
         ):
             body_id = share_response_body(self._conn, body)
         values = (
@@ -736,8 +751,9 @@ class FlowStore:
             int(record.auto_modified),
             int(record.modified),
             int(record.request_body_omitted),
-            int(record.response_body_omitted),
-            request_number, record.http_mode, record.upstream_http_version, record.response_http_version, body_id,
+            int(omitted),
+            request_number, record.http_mode, record.upstream_http_version, record.response_http_version,
+            int(removed), body_id,
         )
         columns = _COLUMNS + ", response_body_id"
         placeholders = ", ".join(["?"] * len(values))
@@ -774,8 +790,30 @@ class FlowStore:
                 for statement in DROP_SEARCH:
                     self._conn.execute(statement)
                 self._conn.execute("DELETE FROM flows")
-                for statement in CREATE_SEARCH:
+                for statement in CREATE_CONFIGURED_SEARCH:
                     self._conn.execute(statement)
+
+    def search_index_bodies(self) -> bool:
+        with self._read_lock:
+            return bool(self._read_conn.execute(SEARCH_INDEX_MODE_SQL).fetchone()[0])
+
+    def _set_search_index_bodies(self, enabled: bool) -> bool:
+        """Switch trigger mode and rebuild under the caller's write transaction."""
+        if bool(self._conn.execute(SEARCH_INDEX_MODE_SQL).fetchone()[0]) == enabled:
+            return False
+        self._conn.execute("UPDATE history_search_settings SET index_bodies = ? WHERE singleton = 1", (int(enabled),))
+        for statement in (*DROP_SEARCH, *CREATE_CONFIGURED_SEARCH):
+            self._conn.execute(statement)
+        self._conn.execute(
+            "INSERT INTO flow_search(rowid, text)"
+            f" SELECT rowid, {search_expression('flows', index_bodies=enabled)} FROM flows"
+        )
+        return True
+
+    def set_search_index_bodies(self, enabled: bool) -> bool:
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            return self._set_search_index_bodies(enabled)
 
     def has_flow(self, flow_id: str) -> bool:
         with self._read_lock:
@@ -909,6 +947,35 @@ class FlowStore:
                     deleted += cursor.rowcount
         return deleted
 
+    def _vacuum_space(self, conn: sqlite3.Connection) -> tuple[int, int | None]:
+        page_size = int(conn.execute("PRAGMA page_size").fetchone()[0])
+        pages = int(conn.execute("PRAGMA page_count").fetchone()[0])
+        free = int(conn.execute("PRAGMA freelist_count").fetchone()[0])
+        live_bytes = (pages - free) * page_size
+        if self.path == ":memory:":
+            return live_bytes, None
+        database_dir = Path(self.path).resolve().parent
+        temp_dir = Path(os.environ.get("SQLITE_TMPDIR") or tempfile.gettempdir())
+        if not temp_dir.is_dir():
+            temp_dir = Path(tempfile.gettempdir())
+        available = min(shutil.disk_usage(database_dir).free, shutil.disk_usage(temp_dir).free)
+        return live_bytes, available
+
+    def _require_vacuum_space(self) -> int:
+        live_bytes, available = self._vacuum_space(self._conn)
+        # VACUUM creates a rebuilt copy and writes it back via the WAL.
+        if available is not None and available < 2 * live_bytes:
+            raise OSError(
+                f"Database compaction needs about {2 * live_bytes / 1024**3:.2f} GiB free"
+                f" ({available / 1024**3:.2f} GiB available)"
+            )
+        return live_bytes
+
+    def _compact_checkpoint(self) -> None:
+        busy, _, _ = self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if busy:
+            raise sqlite3.OperationalError("a database reader is keeping the write-ahead log open")
+
     def reclaim_space(self, on_phase: Callable[..., None] | None = None) -> None:
         """Hand freed pages back to the filesystem.
 
@@ -921,24 +988,66 @@ class FlowStore:
         the file exactly as large as before.
         """
         with self._lock:
+            self._require_vacuum_space()
             # FTS5 keeps deleted document text in old index segments until
             # they are merged. VACUUM alone cannot reclaim those pages.
             if on_phase:
                 on_phase("optimizing")
-            self._conn.execute("INSERT INTO flow_search(flow_search) VALUES ('optimize')")
-            self._conn.commit()
+            with self._conn:
+                self._conn.execute("INSERT INTO flow_search(flow_search) VALUES ('optimize')")
             # Start the VACUUM with an empty log. Its rebuilt file is then
             # the only thing the log grows by, which is what progress reads.
-            self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            self._compact_checkpoint()
+            live_bytes = self._require_vacuum_space()
             if on_phase:
-                page_size = int(self._conn.execute("PRAGMA page_size").fetchone()[0])
-                pages = int(self._conn.execute("PRAGMA page_count").fetchone()[0])
-                free = int(self._conn.execute("PRAGMA freelist_count").fetchone()[0])
-                on_phase("vacuuming", live_bytes=(pages - free) * page_size)
+                on_phase("vacuuming", live_bytes=live_bytes)
             self._conn.execute("VACUUM")
             if on_phase:
                 on_phase("checkpointing")
-            self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            self._compact_checkpoint()
+
+    def preview_response_cleanup(
+        self, filters: BodyCleanupFilter,
+    ) -> tuple[BodyCleanupPreview, int, int | None]:
+        if self.path == ":memory:":
+            with self._lock:
+                preview = preview_bodies(self._conn, filters)
+                live, available = self._vacuum_space(self._conn)
+        else:
+            # A multi-gigabyte preview can take seconds. Use its own read
+            # snapshot so flow details, status, and capture keep running.
+            uri = Path(self.path).resolve().as_uri() + "?mode=ro"
+            with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn, conn:
+                conn.execute("BEGIN")
+                preview = preview_bodies(conn, filters)
+                live, available = self._vacuum_space(conn)
+        return preview, 2 * live, available
+
+    def remove_response_bodies(
+        self, filters: BodyCleanupFilter, expected_token: str, expected_flows: int,
+        on_progress: Callable[[int], None], *, check_compaction_space: bool,
+    ) -> BodyCleanupPreview:
+        rowids = array("q")
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            if check_compaction_space:
+                self._require_vacuum_space()
+            # Bind the destructive step to the exact previewed set. Counts
+            # alone miss a captured flow replacing another between requests.
+            preview = preview_bodies(self._conn, filters, rowids)
+            if preview.token != expected_token or preview.flows != expected_flows:
+                raise ValueError("capture changed; refresh the cleanup preview")
+            for start in range(0, len(rowids), COMPACT_DELETE_BATCH_SIZE):
+                batch = rowids[start:start + COMPACT_DELETE_BATCH_SIZE]
+                marks = ",".join("?" for _ in batch)
+                self._conn.execute(
+                    "UPDATE flows SET response_body = NULL, response_body_id = NULL,"
+                    " response_body_omitted = 1, response_body_removed = 1"
+                    f" WHERE rowid IN ({marks})",
+                    batch,
+                )
+                on_progress(start + len(batch))
+        return preview
 
     def compact_overview(self) -> dict[str, Any]:
         """Disk use and captured sites for a project cleanup preview.
@@ -963,10 +1072,12 @@ class FlowStore:
             page_size = int(self._read_conn.execute("PRAGMA page_size").fetchone()[0])
             free_pages = int(self._read_conn.execute("PRAGMA freelist_count").fetchone()[0])
             total_flows = int(self._read_conn.execute("SELECT flows FROM flow_totals").fetchone()[0])
+            index_bodies = bool(self._read_conn.execute(SEARCH_INDEX_MODE_SQL).fetchone()[0])
         return {
             "db_bytes": self.project_size(),
             "reclaimable_bytes": page_size * free_pages,
             "total_flows": total_flows,
+            "search_index_bodies": index_bodies,
             "sites": [dict(row) for row in rows],
         }
 
@@ -1385,6 +1496,7 @@ class FlowStore:
         scope_predicate: Callable[[str | None, str | None, int | None, str | None], bool] | None = None,
         host: str | None = None, method: str | None = None,
         status_code: int | None = None, search: str | None = None,
+        search_bodies: bool = False,
         methods: Sequence[str] | None = None,
         status_classes: Sequence[int] | None = None,
         extensions: Sequence[str] | None = None,
@@ -1392,7 +1504,7 @@ class FlowStore:
         exclude_sources: Sequence[str] | None = None,
         bookmarked_only: bool = False, annotation_color: str | None = None,
     ) -> dict[str, Any]:
-        """A bounded page over small history rows, without touching body pages.
+        """A bounded page over small history rows, with opt-in body scanning.
 
         Scope rules may depend on arbitrary paths. Evaluate them before SQL
         pagination and before reading text in the bounded search probe.
@@ -1418,14 +1530,15 @@ class FlowStore:
         request_number = _request_number_search(search)
         if request_number is not None:
             search = None
+        scan_bodies = search_bodies and bool(search)
         # One/two-character terms have no trigram postings. In newest-first
         # order, scan text by history row and stop as soon as the page is full
         # instead of materializing matches across the entire project.
         folded_search = (search or "").casefold()
-        ordered_text_scan = 0 < len(folded_search) < 3 and default_sort
+        ordered_text_scan = not scan_bodies and 0 < len(folded_search) < 3 and default_sort
         where, params = self._flow_filters(
             host=host, method=method, status_code=status_code,
-            search=None if ordered_text_scan else search,
+            search=None if ordered_text_scan or scan_bodies else search,
             request_number=request_number,
             methods=methods, status_classes=status_classes,
             extensions=extensions, exclude_extensions=exclude_extensions,
@@ -1446,7 +1559,14 @@ class FlowStore:
                 cursor_sql, cursor_params = _cursor_filter(cursor)
                 where += f" AND {cursor_sql}"
                 params.extend(cursor_params)
-            if ordered_text_scan:
+            if scan_bodies:
+                # Resolve one filtered history row at a time. Keep payloads
+                # bounded just as in the full index, and allow the history
+                # reader's progress handler to stop a disconnected scan.
+                where += (" AND EXISTS (SELECT 1 FROM flows AS captured"
+                          f" WHERE captured.rowid = flows.rowid AND instr({search_expression('captured')}, ?) > 0)")
+                params.append(folded_search)
+            elif ordered_text_scan:
                 where += (" AND EXISTS (SELECT 1 FROM flow_search AS hit"
                           " WHERE hit.rowid = flows.rowid AND instr(hit.text, ?) > 0)")
                 params.append(folded_search)
@@ -1455,7 +1575,7 @@ class FlowStore:
             # not materialize every matching FTS rowid. If the slice does
             # not prove has_more, the complete index query below decides.
             needed = offset + limit + 1
-            probe_search = bool(search) and not ordered_text_scan and needed <= 1000
+            probe_search = bool(search) and not (scan_bodies or ordered_text_scan) and needed <= 1000
             if probe_search and search:
                 candidate = candidate_query(folded_search)
                 if candidate is not None:
@@ -2018,6 +2138,9 @@ class FlowStore:
         scope = data.get("scope") or []
         workspace = data.get("workspace") or {}
         settings = data.get("settings") or {}
+        index_bodies = data.get("search_index_bodies")
+        if "search_index_bodies" in data and not isinstance(index_bodies, bool):
+            raise ValueError("search_index_bodies must be a boolean")
         flows = data.get("flows", [])
         if not isinstance(flows, list):
             raise ValueError("project flows must be a list")
@@ -2041,6 +2164,8 @@ class FlowStore:
                     self._conn.execute(
                         "UPDATE flow_request_sequence SET next_value = 1 WHERE singleton = 1"
                     )
+                if isinstance(index_bodies, bool):
+                    self._set_search_index_bodies(index_bodies)
 
                 for rule in scope:
                     self._conn.execute(
@@ -2894,4 +3019,5 @@ def _row_to_record(row: sqlite3.Row) -> FlowRecord:
         modified=bool(row["modified"]),
         request_body_omitted=bool(row["request_body_omitted"]),
         response_body_omitted=bool(row["response_body_omitted"]),
+        response_body_removed=bool(row["response_body_removed"]),
     )

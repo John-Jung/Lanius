@@ -65,6 +65,13 @@ def _validate(conn: sqlite3.Connection) -> None:
         " OR NOT EXISTS (SELECT 1 FROM flow_response_bodies WHERE id = flows.response_body_id)) LIMIT 1"
     ).fetchone():
         raise ValueError("the SQLite backup contains an invalid shared response body reference")
+    if version >= 22 and conn.execute(
+        "SELECT 1 FROM flows WHERE response_body_removed AND"
+        " (NOT response_body_omitted OR response_body IS NOT NULL OR response_body_id IS NOT NULL) LIMIT 1"
+    ).fetchone():
+        raise ValueError("the SQLite backup contains an invalid removed response body")
+    if version >= 23 and conn.execute("SELECT COUNT(*) FROM history_search_settings").fetchone()[0] != 1:
+        raise ValueError("the SQLite backup is missing search index settings")
 
 
 def validate_project_state(conn: sqlite3.Connection) -> None:

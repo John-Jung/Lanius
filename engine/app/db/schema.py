@@ -20,6 +20,7 @@ from .response_bodies import (
 from .search_index import (
     CREATE_SEARCH,
     DROP_SEARCH,
+    SEARCH_MODE_MIGRATION,
     MIGRATION as SEARCH_MIGRATION,
     REINDEX_RANGE_SQL,
     load_headers,
@@ -31,7 +32,7 @@ from .history_index import (
     REQUEST_NUMBER_MIGRATION,
 )
 
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 23
 
 # The index can span gigabytes. Persist a cursor so a stopped startup resumes
 # after its last committed range, with a bounded amount of WAL per range.
@@ -303,6 +304,8 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
         )""",
         f"INSERT INTO {_STORAGE_BACKFILL_STATE}(singleton) SELECT 1 WHERE EXISTS (SELECT 1 FROM flows)",
     ),
+    22: ("ALTER TABLE flows ADD COLUMN response_body_removed INTEGER NOT NULL DEFAULT 0",),
+    23: SEARCH_MODE_MIGRATION,
 }
 
 
@@ -435,7 +438,6 @@ def _backfill_storage(conn: sqlite3.Connection, last_rowid: int | None) -> None:
             "migrating", version=_STORAGE_BACKFILL_VERSION, target=SCHEMA_VERSION,
             completed=completed, total=total,
         )
-    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
 
 
 def migrate(conn: sqlite3.Connection) -> int:
@@ -444,6 +446,7 @@ def migrate(conn: sqlite3.Connection) -> int:
     register_search_functions(conn)
     conn.execute("PRAGMA recursive_triggers=ON")
     current = conn.execute("PRAGMA user_version").fetchone()[0]
+    backfilled_storage = False
     for version in sorted(_MIGRATIONS):
         if version > current:
             startup_progress.report("migrating", version=version, target=SCHEMA_VERSION)
@@ -453,5 +456,9 @@ def migrate(conn: sqlite3.Connection) -> int:
         if version == current == _STORAGE_BACKFILL_VERSION and (cursor := _storage_cursor(conn)) is not None:
             with _migration_heartbeat(conn, version):
                 _backfill_storage(conn, cursor[0])
+            backfilled_storage = True
     conn.commit()
+    if backfilled_storage:
+        # Include schema changes after the backfill in the final checkpoint.
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
     return current

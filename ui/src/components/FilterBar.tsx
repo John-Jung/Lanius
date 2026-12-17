@@ -80,16 +80,23 @@ export function FilterBar({
   const layoutLabel = targetLayout === 'stacked'
     ? t('proxy.switchToStackedLayout')
     : t('proxy.switchToSideBySideLayout');
+  const metadataSearch = status?.search_index_bodies === false;
   return (
     <div className="filter-bar">
       <UndoableInput
         className="search"
-        placeholder={t('proxy.searchPlaceholder')}
+        placeholder={t(metadataSearch ? 'proxy.searchMetadataPlaceholder' : 'proxy.searchPlaceholder')}
         value={filters.search ?? ''}
         onValueChange={(value) =>
-          onChange({ ...filters, search: value || undefined })
+          onChange({ ...filters, search: value || undefined, searchBodies: undefined })
         }
       />
+      {metadataSearch && <button type="button"
+        aria-pressed={Boolean(filters.searchBodies)}
+        disabled={!filters.search?.trim()}
+        title={t('proxy.searchBodiesHelp')}
+        onClick={() => onChange({ ...filters, searchBodies: !filters.searchBodies })}
+      >{t('proxy.searchBodies')}</button>}
       {/* Everything except the search moved into the dialog: host,
           method and status were three controls that answered one
           question each, and a capture needs several answers at once. */}
@@ -138,7 +145,7 @@ export function FilterBar({
       {pager}
       <span className={`conn conn-${connection}`}>
         {connection === 'open'
-          ? t(paused ? 'proxy.connected' : 'proxy.live')
+          ? t(paused || filters.searchBodies ? 'proxy.connected' : 'proxy.live')
           : t('proxy.connState', { state: connection })}
       </span>
       {status?.proxy && (

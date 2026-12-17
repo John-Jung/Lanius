@@ -11,7 +11,8 @@ import secrets
 import sqlite3
 import tempfile
 import time
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any
 from uuid import UUID, uuid4
@@ -22,7 +23,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 from starlette.middleware.base import RequestResponseEndpoint
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .. import __version__, charset, startup_progress
 from ..compact_progress import CompactProgress, CompactRates
@@ -88,6 +89,7 @@ from ..egress_ip import EgressIpConfig, EgressIpMonitor, EgressPinConflict
 from ..media_storage import MEDIA_BODY_LIMIT_SETTING, MAX_MEDIA_BODY_LIMIT_MB
 from ..ui_bridge import MAX_CAPTURE_BYTES
 from ..db.store import ANNOTATION_COLORS, FlowStore
+from ..db.compact_bodies import BodyCleanupFilter, ResponseContent
 from ..db.database_import import SQLITE_HEADER, PreparedDatabase, prepare_database
 from ..events import EventBroker
 from ..processes import list_processes
@@ -311,6 +313,35 @@ class CompactSite(BaseModel):
 
 class CompactProjectBody(BaseModel):
     sites: list[CompactSite] = Field(default_factory=list)
+    operation_id: UUID | None = None
+
+
+class CompactBodyFilters(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    start_at: float | None = Field(default=None, allow_inf_nan=False)
+    end_before: float | None = Field(default=None, allow_inf_nan=False)
+    content: ResponseContent = "all"
+    min_bytes: int = Field(default=1, ge=1, le=2**53 - 1)
+    keep_bookmarks: bool = True
+
+    @model_validator(mode="after")
+    def check_dates(self) -> CompactBodyFilters:
+        if self.start_at is not None and self.end_before is not None and self.start_at >= self.end_before:
+            raise ValueError("the end of the date range must follow its start")
+        return self
+
+
+class CompactResponsesBody(BaseModel):
+    filters: CompactBodyFilters
+    token: str = Field(pattern=r"^[0-9a-f]{64}$")
+    flows: int = Field(gt=0)
+    reclaim: bool = False
+    operation_id: UUID | None = None
+
+
+class SearchIndexPatch(BaseModel):
+    index_bodies: bool
     operation_id: UUID | None = None
 
 
@@ -838,6 +869,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 ),
             },
             "flows": await asyncio.to_thread(store.count),
+            "search_index_bodies": await asyncio.to_thread(store.search_index_bodies),
             "capture_writer": engine.capture.writer_status(),
             "subscribers": broker.subscriber_count,
             "db_path": str(settings.db_path),
@@ -932,6 +964,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "scope": await asyncio.to_thread(store.list_scope_rules),
             "workspace": await asyncio.to_thread(store.all_workspace),
             "settings": exported_settings,
+            "search_index_bodies": await asyncio.to_thread(store.search_index_bodies),
             "issues": await asyncio.to_thread(store.all_issues),
             "fuzzer_runs": await asyncio.to_thread(store.list_fuzzer_runs),
             "egress_ip_observations": await asyncio.to_thread(
@@ -1242,6 +1275,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not compact_progress.start(operation_id, sum(selected.values())):
             raise HTTPException(status_code=409, detail="project compaction already running")
         succeeded = False
+        reclaim_error = None
         try:
             before = await asyncio.to_thread(store.compact_overview)
             available = {
@@ -1268,7 +1302,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
-            reclaim_error = None
             try:
                 await asyncio.to_thread(store.reclaim_space, compact_progress.update)
             except (sqlite3.Error, OSError) as exc:
@@ -1289,7 +1322,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "reclaim_error": reclaim_error,
             }
         finally:
-            compact_progress.finish(succeeded)
+            compact_progress.finish(succeeded, reclaim_error=reclaim_error)
 
     @app.get("/api/project/compact/progress")
     async def compact_project_running() -> dict[str, Any]:
@@ -1302,6 +1335,112 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if snapshot is None:
             raise HTTPException(status_code=404, detail="compaction not found")
         return snapshot
+
+    @app.post("/api/project/compact/responses/preview")
+    async def preview_response_cleanup(payload: CompactBodyFilters) -> dict[str, Any]:
+        if compact_progress.current() is not None:
+            raise HTTPException(status_code=409, detail="project compaction already running")
+        selection, required, available = await asyncio.to_thread(
+            store.preview_response_cleanup, BodyCleanupFilter(**payload.model_dump())
+        )
+        return {
+            **asdict(selection),
+            "vacuum_required_bytes": required,
+            "vacuum_available_bytes": available,
+        }
+
+    async def run_response_cleanup(payload: CompactResponsesBody) -> dict[str, Any]:
+        succeeded = False
+        reclaim_error = None
+        try:
+            filters = BodyCleanupFilter(**payload.filters.model_dump())
+            before = await asyncio.to_thread(store.project_size)
+            rebuild_bytes = before if payload.reclaim else 0
+            compact_progress.plan(db_bytes=rebuild_bytes, live_bytes=rebuild_bytes)
+            try:
+                selection = await asyncio.to_thread(
+                    store.remove_response_bodies, filters, payload.token, payload.flows,
+                    lambda done: compact_progress.update("deleting", done),
+                    check_compaction_space=payload.reclaim,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except OSError as exc:
+                raise HTTPException(status_code=507, detail=str(exc)) from exc
+            except sqlite3.Error as exc:
+                if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL:
+                    raise HTTPException(status_code=507, detail="disk full while removing response bodies") from exc
+                raise
+
+            broker.publish("flows.responses_removed", {"count": selection.flows})
+            if payload.reclaim:
+                try:
+                    await asyncio.to_thread(store.reclaim_space, compact_progress.update)
+                except (sqlite3.Error, OSError) as exc:
+                    reclaim_error = str(exc)
+                    logger.exception("could not compact project database after response cleanup")
+            compact_progress.update("refreshing")
+            after = await asyncio.to_thread(store.project_size)
+            succeeded = True
+            return {
+                "removed": selection.flows,
+                "body_bytes": selection.body_bytes,
+                "reclaimable_body_bytes": selection.reclaimable_body_bytes,
+                "before_bytes": before,
+                "after_bytes": after,
+                "reclaimed_bytes": max(0, before - after) if payload.reclaim else 0,
+                "reclaim_error": reclaim_error,
+            }
+        finally:
+            compact_progress.finish(succeeded, reclaim_error=reclaim_error)
+
+    async def run_project_maintenance(
+        operation_id: UUID | None, total_flows: int, operation: Callable[[], Awaitable[dict[str, Any]]],
+    ) -> dict[str, Any]:
+        if not compact_progress.start(str(operation_id or uuid4()), total_flows):
+            raise HTTPException(status_code=409, detail="project compaction already running")
+
+        async def cleanup() -> dict[str, Any]:
+            async with project_import_lock:
+                return await operation()
+
+        task = asyncio.create_task(cleanup())
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # The SQLite worker must finish before import or another
+            # cleanup can proceed, even if this client disconnected.
+            await task
+            raise
+
+    @app.post("/api/project/compact/responses")
+    async def compact_responses(payload: CompactResponsesBody) -> dict[str, Any]:
+        return await run_project_maintenance(
+            payload.operation_id, payload.flows, lambda: run_response_cleanup(payload),
+        )
+
+    @app.patch("/api/project/search-index")
+    async def update_search_index(payload: SearchIndexPatch) -> dict[str, Any]:
+        async def rebuild() -> dict[str, Any]:
+            succeeded = False
+            try:
+                size = await asyncio.to_thread(store.project_size)
+                compact_progress.plan(db_bytes=0, live_bytes=0, index_bytes=size)
+                compact_progress.update("indexing")
+                try:
+                    changed = await asyncio.to_thread(store.set_search_index_bodies, payload.index_bodies)
+                except sqlite3.Error as exc:
+                    if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL:
+                        raise HTTPException(status_code=507, detail="disk full while rebuilding the search index") from exc
+                    raise
+                if changed:
+                    broker.publish("search_index.changed", {"index_bodies": payload.index_bodies})
+                succeeded = True
+                return {"index_bodies": payload.index_bodies, "changed": changed}
+            finally:
+                compact_progress.finish(succeeded)
+
+        return await run_project_maintenance(payload.operation_id, 0, rebuild)
 
     @app.get("/api/processes")
     async def processes(visible_only: bool = True) -> dict[str, Any]:
@@ -1815,6 +1954,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         method: str | None = None,
         status_code: int | None = None,
         search: str | None = None,
+        search_bodies: bool = False,
         # Repeatable, so the filter can be a set of checkboxes rather
         # than a single choice: ?methods=GET&methods=POST
         methods: list[str] | None = Query(None),
@@ -1842,6 +1982,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 method=method,
                 status_code=status_code,
                 search=search,
+                search_bodies=search_bodies,
                 methods=methods,
                 status_classes=status_classes,
                 extensions=extensions,

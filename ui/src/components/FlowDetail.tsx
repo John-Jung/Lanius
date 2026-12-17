@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { getFlow, getFlowBodyPreview, getReplayRequest } from '../api/client';
+import { useResponseCleanupRevision } from '../api/responseCleanupEvents';
 import type { FlowDetail, FlowSummary, RequestVariant } from '../api/types';
 import { formatUrl, formatBytes } from '../tabs/proxyModel';
 import { sendToReplay } from '../tabs/replayStore';
@@ -127,6 +128,7 @@ function Half({
   headers,
   body,
   bodyOmitted,
+  bodyRemoved,
   bodySize,
   bodyCapturedSize,
   bodyPreviewSize,
@@ -172,6 +174,7 @@ function Half({
   headers: [string, string][] | null;
   body: string;
   bodyOmitted?: boolean;
+  bodyRemoved?: boolean;
   bodySize?: number;
   bodyCapturedSize?: number;
   bodyPreviewSize?: number;
@@ -391,7 +394,7 @@ function Half({
       </div>}
       <div className="detail-half-body" aria-busy={loading}>
         {loading ? <LoadingPane label={t('detail.preview.loading')} /> : <>
-        {bodyOmitted && <p className="banner" role="status">{t('detail.mediaBodyOmitted', { size: formatBytes(bodySize ?? 0) })}</p>}
+        {bodyOmitted && <p className="banner" role="status">{t(bodyRemoved ? 'detail.responseBodyRemoved' : 'detail.mediaBodyOmitted', { size: formatBytes(bodySize ?? 0) })}</p>}
         {bodyTruncated && view !== 'preview' && <div className="banner body-preview-notice" role="status">
           <span>{encodingLabel
             // Decoded bytes against a compressed total would read as
@@ -534,6 +537,7 @@ export function FlowDetailView({ flow, searchQuery = '', onSentToReplay, splitSt
   const isRequestActive = useCallback(() => activeHalf.current === 'request', []);
   const isResponseActive = useCallback(() => activeHalf.current === 'response', []);
   const currentFlowId = flow?.id ?? null;
+  const cleanupRevision = useResponseCleanupRevision();
   const [inspectorOpen, toggleInspector] = useInspectorOpen();
   const exchangeRef = useRef<HTMLDivElement | null>(null);
   const [selection] = useInspectorSelection(exchangeRef, currentFlowId);
@@ -546,7 +550,7 @@ export function FlowDetailView({ flow, searchQuery = '', onSentToReplay, splitSt
   const repairResponseMojibake = responseRepair.flowId === currentFlowId
     ? responseRepair.enabled
     : false;
-  const detailKey = JSON.stringify([currentFlowId, flow?.status_code, flow?.completed_at, flow?.request_size, flow?.response_size, flow?.modified, flow?.error, reveal, requestCharsetOverride, responseCharsetOverride, repairResponseMojibake]);
+  const detailKey = JSON.stringify([currentFlowId, flow?.status_code, flow?.completed_at, flow?.request_size, flow?.response_size, flow?.modified, flow?.error, reveal, requestCharsetOverride, responseCharsetOverride, repairResponseMojibake, cleanupRevision]);
   const detailLoading = Boolean(flow && loadedKey !== detailKey);
   useEffect(() => {
     if (currentFlowId && !detailLoading) onLoaded?.(currentFlowId);
@@ -847,6 +851,7 @@ export function FlowDetailView({ flow, searchQuery = '', onSentToReplay, splitSt
       headers={detail?.response_headers ?? null}
       body={detail?.response_body ?? ''}
       bodyOmitted={detail?.response_body_omitted}
+      bodyRemoved={detail?.response_body_removed}
       bodySize={detail?.response_size}
       bodyCapturedSize={detail?.response_body_captured_size}
       bodyPreviewSize={detail?.response_body_preview_size}

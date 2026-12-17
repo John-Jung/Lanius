@@ -3,15 +3,20 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   compactProject,
+  compactResponses,
   getCompactProgress,
   getCompactOverview,
   getRunningCompact,
+  setSearchIndexBodies,
   type CompactOverview,
   type CompactProgress,
   type CompactSite,
+  type ResponseCleanupFilters,
+  type ResponseCleanupPreview,
 } from '../../api/client';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { CompactProgressDialog } from './CompactProgressDialog';
+import { ResponseCleanupControls } from './ResponseCleanupControls';
 import { useT } from '../../i18n';
 import { useToast } from '../../components/Toast';
 import { formatBytes } from '../dashboardModel';
@@ -36,6 +41,7 @@ export function ProjectCompactSection() {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmSearchIndex, setConfirmSearchIndex] = useState(false);
 
   const refresh = useCallback(async () => {
     setOverview(await getCompactOverview());
@@ -78,8 +84,10 @@ export function ProjectCompactSection() {
         failures = 0;
         setProgress(snapshot);
         if (attached && !snapshot.active) {
-          if (snapshot.phase !== 'failed') showToast({ message: t('toast.cleanupCompleted'), tone: 'success', category: 'cleanup', id: `cleanup:${operationId}` });
-          await release(snapshot.phase === 'failed' ? t('compact.phase.failed') : null);
+          const problem = snapshot.phase === 'failed' ? t('compact.phase.failed')
+            : snapshot.reclaim_error ? t('compact.failed', { message: snapshot.reclaim_error }) : null;
+          if (!problem) showToast({ message: t('toast.cleanupCompleted'), tone: 'success', category: 'cleanup', id: `cleanup:${operationId}` });
+          await release(problem);
         }
       } catch {
         // The POST may not have registered yet; its own response reports
@@ -101,12 +109,14 @@ export function ProjectCompactSection() {
     [overview, selected],
   );
   const selectedFlows = selectedSites.reduce((sum, site) => sum + site.flows, 0);
+  const indexBodies = overview?.search_index_bodies;
+  const indexHelp = t(indexBodies ? 'compact.index.disableHelp' : 'compact.index.confirmEnable');
   const visibleSites = overview?.sites.filter((site) =>
     `${site.scheme ?? ''} ${site.host ?? ''} ${site.port ?? ''}`
       .toLowerCase().includes(filter.toLowerCase()),
   ) ?? [];
 
-  const run = async (sites: CompactSite[]) => {
+  const run = async (cleanup: (id: string) => Promise<{ message: string; bytes?: string; warning?: string }>) => {
     const id = crypto.randomUUID();
     setConfirmDelete(false);
     setBusy(true);
@@ -115,17 +125,11 @@ export function ProjectCompactSection() {
     setError(null);
     setResult(null);
     try {
-      const data = await compactProject(sites, id);
-      setResult(t(sites.length ? 'compact.deleted' : 'compact.compacted', {
-        deleted: data.deleted,
-        bytes: formatBytes(data.reclaimed_bytes),
-      }));
-      if (data.reclaim_error) {
-        setError(t('compact.reclaimFailed', { message: data.reclaim_error }));
-      }
-      showToast({ message: data.reclaim_error ? t('compact.reclaimFailed', { message: data.reclaim_error })
-        : `${t('toast.cleanupCompleted')} ${formatBytes(data.reclaimed_bytes)}`,
-        tone: data.reclaim_error ? 'info' : 'success', category: 'cleanup', id: `cleanup:${id}` });
+      const { message, bytes, warning } = await cleanup(id);
+      setResult(message);
+      if (warning) setError(warning);
+      showToast({ message: warning ?? (bytes ? `${t('toast.cleanupCompleted')} ${bytes}` : message),
+        tone: warning ? 'info' : 'success', category: 'cleanup', id: `cleanup:${id}` });
       setSelected(new Set());
       await refresh();
     } catch (err) {
@@ -135,6 +139,37 @@ export function ProjectCompactSection() {
       setBusy(false);
     }
   };
+
+  const runSites = (sites: CompactSite[]) => run(async (id) => {
+    const data = await compactProject(sites, id);
+    const bytes = formatBytes(data.reclaimed_bytes);
+    const warning = data.reclaim_error ? t(data.deleted ? 'compact.reclaimFailed' : 'compact.failed', {
+      message: data.reclaim_error,
+    }) : undefined;
+    return {
+      message: warning && !data.deleted ? '' : t(sites.length ? 'compact.deleted' : 'compact.compacted', { deleted: data.deleted, bytes }),
+      bytes,
+      warning,
+    };
+  });
+
+  const runBodies = (filters: ResponseCleanupFilters, preview: ResponseCleanupPreview, reclaim: boolean) =>
+    run(async (id) => {
+      const data = await compactResponses(filters, preview, reclaim, id);
+      const bytes = formatBytes(data.reclaimed_bytes);
+      return {
+        message: t(reclaim && !data.reclaim_error ? 'compact.bodies.compacted' : 'compact.bodies.removed', {
+          flows: data.removed.toLocaleString(), bytes,
+        }),
+        bytes: reclaim ? bytes : undefined,
+        warning: data.reclaim_error ? t('compact.bodies.reclaimFailed', { message: data.reclaim_error }) : undefined,
+      };
+    });
+
+  const updateSearchIndex = (enabled: boolean) => run(async (id) => {
+    const state = await setSearchIndexBodies(enabled, id);
+    return { message: t(state.index_bodies ? 'compact.index.fullSaved' : 'compact.index.metadataSaved') };
+  });
 
   const toggle = (key: string) => {
     setSelected((current) => {
@@ -158,7 +193,7 @@ export function ProjectCompactSection() {
             <span>{t('compact.freePages', { bytes: formatBytes(overview.reclaimable_bytes) })}</span>
           </div>
           <div className="compact-actions">
-            <button type="button" disabled={busy} onClick={() => void run([])}>
+            <button type="button" disabled={busy} onClick={() => void runSites([])}>
               {t('compact.onlyVacuum')}
             </button>
             <button type="button" disabled={busy} onClick={() => {
@@ -170,6 +205,28 @@ export function ProjectCompactSection() {
           </div>
         </>
       )}
+
+      {indexBodies !== undefined && <>
+        <h4>{t('compact.index.title')}</h4>
+        <p className="muted">{t(indexBodies ? 'compact.index.full' : 'compact.index.metadata')}</p>
+        <button type="button" disabled={busy} onClick={() => setConfirmSearchIndex(true)}
+          title={indexHelp} aria-description={indexHelp} data-lanius-tooltip-focus="">
+          {t(indexBodies ? 'compact.index.disable' : 'compact.index.enable')}
+        </button>
+        <ConfirmDialog
+          open={confirmSearchIndex}
+          title={t(indexBodies ? 'compact.index.disable' : 'compact.index.enable')}
+          message={t(indexBodies ? 'compact.index.confirmDisable' : 'compact.index.confirmEnable')}
+          confirmLabel={t('compact.index.rebuild')}
+          onConfirm={() => {
+            setConfirmSearchIndex(false);
+            void updateSearchIndex(!indexBodies);
+          }}
+          onCancel={() => setConfirmSearchIndex(false)}
+        />
+      </>}
+
+      <ResponseCleanupControls busy={busy} onRun={(filters, preview, reclaim) => void runBodies(filters, preview, reclaim)} />
 
       <h4>{t('compact.targets')}</h4>
       <p className="muted">{t('compact.contentHelp')}</p>
@@ -235,7 +292,7 @@ export function ProjectCompactSection() {
         title={t('compact.confirmTitle')}
         message={t('compact.confirmMessage', { sites: selectedSites.length, flows: selectedFlows })}
         confirmLabel={t('compact.delete')}
-        onConfirm={() => void run(selectedSites)}
+        onConfirm={() => void runSites(selectedSites)}
         onCancel={() => setConfirmDelete(false)}
       />
     </section>

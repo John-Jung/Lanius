@@ -69,4 +69,15 @@ describe('title tooltips', () => {
     vi.advanceTimersByTime(500);
     expect(tooltip()).toBeNull();
   });
+
+  it('shows opted-in tooltips on keyboard focus and dismisses them on blur', () => {
+    const element = button('Reduce the search index size');
+    element.setAttribute('data-lanius-tooltip-focus', '');
+    element.focus();
+    vi.advanceTimersByTime(500);
+    expect(tooltip()?.textContent).toBe('Reduce the search index size');
+    element.blur();
+    expect(tooltip()).toBeNull();
+    expect(element.title).toBe('Reduce the search index size');
+  });
 });

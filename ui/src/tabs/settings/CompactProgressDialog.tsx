@@ -105,7 +105,7 @@ export function CompactProgressDialog({
               ? t('compact.remainingUnknown')
               : t('compact.remaining', { time: formatDuration(t, progress.eta_seconds) })}
           </p>
-          {estimated && ['optimizing', 'vacuuming', 'checkpointing'].includes(phase) && (
+          {estimated && ['indexing', 'optimizing', 'vacuuming', 'checkpointing'].includes(phase) && (
             <p className="muted">{t('compact.longStep')}</p>
           )}
           <p className="muted">{t('compact.keepOpen')}</p>

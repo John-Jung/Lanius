@@ -51,7 +51,7 @@ def test_storage_backfill_reports_row_progress(tmp_path, monkeypatch, capsys) ->
     migrate(conn)
     reindex = [
         entry for entry in stages(capsys.readouterr().out)
-        if entry["version"] == SCHEMA_VERSION and "completed" in entry
+        if entry["version"] == schema._STORAGE_BACKFILL_VERSION and "completed" in entry
     ]
     assert [(entry["completed"], entry["total"]) for entry in reindex] == [
         (2, 3), (3, 3)

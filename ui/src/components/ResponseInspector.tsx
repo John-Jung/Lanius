@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { getFlow } from '../api/client';
+import { useResponseCleanupRevision } from '../api/responseCleanupEvents';
 import { useT } from '../i18n';
 import { rawResponse } from './rawHttp';
 import { ResponsePreview } from './ResponsePreview';
@@ -71,7 +72,8 @@ export function ResponseInspector({
   const [hexMatches, setHexMatches] = useState(0);
   const sectionRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const [loaded, setLoaded] = useState<{ flowId: string; raw?: string; error?: string; bodyOmitted?: boolean; bodySize?: number; bodyCapturedSize?: number; bodyTruncated?: boolean } | null>(null);
+  const [loaded, setLoaded] = useState<{ flowId: string; revision: number; raw?: string; error?: string; bodyOmitted?: boolean; bodyRemoved?: boolean; bodySize?: number; bodyCapturedSize?: number; bodyTruncated?: boolean } | null>(null);
+  const cleanupRevision = useResponseCleanupRevision();
 
   useEffect(() => {
     if (!flowId || raw !== undefined) return;
@@ -81,25 +83,28 @@ export function ResponseInspector({
       .then((detail) => {
         if (!cancelled) setLoaded({
           flowId,
+          revision: cleanupRevision,
           raw: rawResponse(detail, detail),
           bodyOmitted: detail.response_body_omitted,
+          bodyRemoved: detail.response_body_removed,
           bodySize: detail.response_size,
           bodyCapturedSize: detail.response_body_captured_size,
           bodyTruncated: detail.response_body_truncated,
         });
       })
       .catch((cause: unknown) => {
-        if (!cancelled) setLoaded({ flowId, error: cause instanceof Error ? cause.message : String(cause) });
+        if (!cancelled) setLoaded({ flowId, revision: cleanupRevision, error: cause instanceof Error ? cause.message : String(cause) });
       });
     return () => { cancelled = true; controller.abort(); };
-  }, [flowId, raw]);
+  }, [flowId, raw, cleanupRevision]);
 
-  const rawText = raw ?? (loaded?.flowId === flowId ? loaded.raw : undefined);
-  const error = loaded?.flowId === flowId ? loaded.error : undefined;
-  const omitted = bodyOmitted ?? (loaded?.flowId === flowId ? loaded.bodyOmitted : false);
-  const size = bodySize ?? (loaded?.flowId === flowId ? loaded.bodySize : 0);
-  const capturedSize = loaded?.flowId === flowId ? loaded.bodyCapturedSize : undefined;
-  const loadedTruncated = loaded?.flowId === flowId ? Boolean(loaded.bodyTruncated) : false;
+  const current = loaded?.flowId === flowId && loaded.revision === cleanupRevision ? loaded : null;
+  const rawText = raw ?? current?.raw;
+  const error = current?.error;
+  const omitted = bodyOmitted ?? current?.bodyOmitted;
+  const size = bodySize ?? current?.bodySize;
+  const capturedSize = current?.bodyCapturedSize;
+  const loadedTruncated = Boolean(current?.bodyTruncated);
   const shown = view === 'pretty' && rawText !== undefined
     ? formatMessageBody(rawText, 'pretty')
     : rawText;
@@ -192,7 +197,8 @@ export function ResponseInspector({
       onClose={() => setFindOpen(false)}
     />}
     <div className="response-inspector-body">
-      {omitted && <p className="banner" role="status">{t('detail.mediaBodyOmitted', { size: formatBytes(size ?? 0) })}</p>}
+      {omitted && <p className="banner" role="status">{t(current?.bodyRemoved
+        ? 'detail.responseBodyRemoved' : 'detail.mediaBodyOmitted', { size: formatBytes(size ?? 0) })}</p>}
       {!flowId ? <p className="muted">{empty}</p> : view === 'preview'
         ? !omitted && <ResponsePreview flowId={flowId} query={query} activeIndex={findOpen && matches ? currentIndex : null} onMatchCount={setPreviewMatches} />
         : error ? <p className="banner error">{error}</p>

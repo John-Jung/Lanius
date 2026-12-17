@@ -75,6 +75,19 @@ made until the confirmation is accepted.
 
 ## Cleaning up
 
+Use **Settings > Project > Compact project > Response body cleanup** to
+remove only recorded HTTP response bodies. Filter by local capture dates,
+content type, or stored body size. Both selected calendar dates are included.
+**Keep bookmarked response bodies** is on by default. The preview counts each
+matching response and estimates which body bytes can be freed. A shared
+body contributes to that estimate only if every reference is selected.
+
+Cleanup preserves the request body, headers, original response size, URL
+and timing. The deleted response body can no longer appear in search,
+previews or downloads. Enable **Shrink the database file after cleanup** to
+return unused pages to disk. If the free-space check blocks rebuilding the
+file, body cleanup can still free pages for future captures to reuse.
+
 The same screen shows which captured targets use space. Select targets to
 remove their requests and compact the database, or compact only to reclaim
 pages freed earlier. The preview shows request counts and the confirmation
@@ -99,11 +112,25 @@ In direct SQLite queries, a shared response has a `flows.response_body_id`
 pointing to `flow_response_bodies.id`. Read `flow_response_bodies.body` for
 shared responses and `flows.response_body` for inline responses.
 
+### HTTP History search index
+
+**Settings > Project > Compact project > HTTP History search index** can index
+URLs, headers, and other metadata without indexing HTTP bodies. Changing the
+setting rebuilds the index for existing history and applies to future captures.
+Captured bodies stay available. Use **Compact database only** after the rebuild
+to reclaim space on disk. The setting travels with Lanius project backups and
+JSON exports.
+
+In metadata mode, enter a term in HTTP History and select **Search bodies too**
+to search the stored payloads with the current filters. This scan may take
+longer, especially when a term is rare. Editing the term returns to the index
+until you select **Search bodies too** again.
+
 HTTP History uses a separate table of small summary rows, so listing requests
 does not read large request or response bodies. This table is built once when
 an older project is opened or imported.
 Request and response bodies larger than 8 MiB remain available in the capture
-but are left out of the text search index to keep capture responsive.
+but are skipped by both text search modes to keep each row bounded.
 
 ## Settings that travel with a project
 

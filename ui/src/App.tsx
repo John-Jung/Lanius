@@ -1,6 +1,7 @@
 import { Activity, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type DragEvent } from "react";
 import { answerUiRequest, captureWindowPng, captureWindowToClipboard, getInterceptState, getLockdown, getRun, getScannerState, isDesktop, putWorkspace } from "./api/client";
 import { LOCKDOWN_BLOCKED, LOCKDOWN_CHANGED, notifyLockdownChanged } from "./lockdownEvents";
+import { RESPONSES_REMOVED } from './api/responseCleanupEvents';
 import { connectStream } from "./api/stream";
 import type { EngineEvent, UiTab } from "./api/types";
 import { ProjectPicker } from "./ProjectPicker";
@@ -403,6 +404,10 @@ function WorkspaceApp({ project, onLeave, onSaveProject }: {
     onState: (state) => { if (state === 'open') refreshHeld(); },
     onEvent: (event) => {
       if (event.type === 'flow.request') recordProxyActivity(event.data);
+      if (event.type === 'flows.responses_removed') {
+        window.dispatchEvent(new Event(RESPONSES_REMOVED));
+        return;
+      }
       if (event.type === 'lockdown.changed') {
         notifyLockdownChanged();
         return;

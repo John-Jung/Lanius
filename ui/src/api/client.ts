@@ -132,7 +132,10 @@ export function buildFlowQuery(filters: FlowFilters, limit = 200, offset = 0, an
   if (filters.statusCode !== undefined && !Number.isNaN(filters.statusCode)) {
     params.set('status_code', String(filters.statusCode));
   }
-  if (filters.search) params.set('search', filters.search);
+  if (filters.search) {
+    params.set('search', filters.search);
+    if (filters.searchBodies) params.set('search_bodies', 'true');
+  }
   // Repeated rather than joined: the engine reads these as a list, so
   // ?methods=GET&methods=POST is two values and not one called "GET,POST".
   for (const method of filters.methods ?? []) params.append('methods', method);
@@ -1499,6 +1502,7 @@ export interface CompactOverview {
   db_bytes: number;
   reclaimable_bytes: number;
   total_flows: number;
+  search_index_bodies?: boolean;
   sites: CompactSite[];
 }
 
@@ -1510,9 +1514,44 @@ export interface CompactResult {
   reclaim_error: string | null;
 }
 
+export interface ResponseCleanupFilters {
+  start_at: number | null;
+  end_before: number | null;
+  content: 'all' | 'png-jpg-webp' | 'images';
+  min_bytes: number;
+  keep_bookmarks: boolean;
+}
+
+export interface ResponseCleanupPreview {
+  token: string;
+  flows: number;
+  body_bytes: number;
+  reclaimable_body_bytes: number;
+  vacuum_required_bytes: number;
+  vacuum_available_bytes: number | null;
+}
+
+export function previewResponseCleanup(filters: ResponseCleanupFilters): Promise<ResponseCleanupPreview> {
+  return request('/api/project/compact/responses/preview', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(filters),
+  });
+}
+
+export function compactResponses(
+  filters: ResponseCleanupFilters, preview: ResponseCleanupPreview, reclaim: boolean, operationId: string,
+): Promise<Omit<CompactResult, 'deleted'> & { removed: number; reclaimable_body_bytes: number }> {
+  return request('/api/project/compact/responses', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ filters, token: preview.token, flows: preview.flows, reclaim, operation_id: operationId }),
+  });
+}
+
 export interface CompactProgress {
   operation_id: string;
-  phase: 'preparing' | 'deleting' | 'optimizing' | 'vacuuming' | 'checkpointing' | 'refreshing' | 'done' | 'failed';
+  phase: 'preparing' | 'deleting' | 'indexing' | 'optimizing' | 'vacuuming' | 'checkpointing' | 'refreshing' | 'done' | 'failed';
   processed_flows: number;
   total_flows: number;
   /** False once the cleanup has finished or failed. */
@@ -1524,10 +1563,21 @@ export interface CompactProgress {
   eta_seconds: number | null;
   /** Whether the current phase's progress is inferred from past timings. */
   estimated: boolean;
+  reclaim_error?: string;
 }
 
 export function getCompactOverview(): Promise<CompactOverview> {
   return request('/api/project/compact');
+}
+
+export function setSearchIndexBodies(
+  indexBodies: boolean, operationId: string,
+): Promise<{ index_bodies: boolean; changed: boolean }> {
+  return request('/api/project/search-index', {
+    method: 'PATCH',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ index_bodies: indexBodies, operation_id: operationId }),
+  });
 }
 
 export function compactProject(sites: CompactSite[], operationId: string): Promise<CompactResult> {

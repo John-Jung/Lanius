@@ -6,6 +6,8 @@ import socket
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from random import Random
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -218,3 +220,152 @@ def test_writer_still_reads_its_own_uncommitted_setting(client: TestClient) -> N
         assert store.get_setting("pending") == "mine"
         store._conn.rollback()
     assert store.get_setting("pending") is None
+
+
+RESPONSE_CLEANUP = "/api/project/compact/responses"
+
+
+def response_record(
+    flow_id: str, timestamp: float, body: bytes, mime: str = "text/plain", *, path: str = "/item",
+) -> FlowRecord:
+    return FlowRecord(
+        id=flow_id, scheme="https", method="GET", host="keep.test", port=443, path=path,
+        started_at=timestamp, completed_at=timestamp + 0.5,
+        status_code=200, request_headers=[("x-note", "retained-request-header")],
+        request_body=b"retained-request-body", request_size=21,
+        response_headers=[("content-type", mime), ("x-note", "retained-response-header")],
+        response_mime=mime, response_body=body, response_size=len(body),
+    )
+
+
+def preview_responses(client: TestClient, filters: dict) -> dict:
+    result = client.post(f"{RESPONSE_CLEANUP}/preview", json=filters)
+    assert result.status_code == 200, result.text
+    return result.json()
+
+
+def remove_responses(client: TestClient, filters: dict, preview: dict, *, reclaim: bool = False):
+    return client.post(RESPONSE_CLEANUP, json={
+        "filters": filters, "token": preview["token"], "flows": preview["flows"], "reclaim": reclaim,
+    })
+
+
+def test_response_cleanup_keeps_history_headers_and_bookmarks(client: TestClient) -> None:
+    store = client.app.state.store
+    body = b"deleted-response-marker " + Random(42).randbytes(512 * 1024).hex().encode()
+    record = response_record("trim", 100, body)
+    store.upsert_many([
+        record,
+        response_record("bookmark", 110, b"bookmarked body"),
+        response_record("outside", 200, b"outside body"),
+        response_record("small", 120, b"small"),
+    ])
+    store.patch_annotation("bookmark", {"bookmarked": True})
+    assert [row["id"] for row in store.page_summaries(search="deleted-response-marker")["items"]] == ["trim"]
+
+    filters = {"start_at": 100, "end_before": 200, "min_bytes": 10}
+    preview = preview_responses(client, filters)
+    assert (preview["flows"], preview["reclaimable_body_bytes"]) == (1, len(body))
+    result = remove_responses(client, filters, preview, reclaim=True)
+    assert result.status_code == 200, result.text
+    assert result.json()["removed"] == 1
+    assert result.json()["reclaim_error"] is None
+    assert result.json()["reclaimed_bytes"] > 0
+
+    detail = client.get("/api/flows/trim").json()
+    assert detail["response_body_removed"] is True
+    assert detail["response_body_omitted"] is True
+    assert detail["response_body_captured_size"] == 0
+    assert detail["response_size"] == len(body)
+    assert detail["status_code"] == 200
+    assert ["x-note", "retained-response-header"] in detail["response_headers"]
+    assert store.get_body_bytes("trim", "request") == b"retained-request-body"
+    assert store.get_body_bytes("trim", "response") is None
+    assert client.get("/api/flows/trim/body/response").status_code == 404
+    assert client.get("/api/flows/trim/response-preview").json()["reason"] == "body_removed"
+    assert store.page_summaries(search="deleted-response-marker")["items"] == []
+    assert len(store.page_summaries(search="retained-response-header")["items"]) == 4
+    for kept in ("bookmark", "outside", "small"):
+        assert store.get_body_bytes(kept, "response")
+    assert remove_responses(client, filters, preview).status_code == 409
+
+    # A queued capture upsert must not put a deleted payload back on disk.
+    store.upsert(record)
+    assert store.get_body_bytes("trim", "response") is None
+    assert store.get("trim").response_body_removed
+
+
+def test_image_cleanup_counts_shared_bodies_only_when_all_references_are_selected(client: TestClient) -> None:
+    store = client.app.state.store
+    shared = Random(21).randbytes(2048)
+    inline = b"tiny image"
+    store.upsert_many([
+        response_record("image", 1, shared, "image/png"),
+        response_record("fallback", 3, shared, "application/octet-stream", path="/asset.jpg"),
+        response_record("json", 1, b"json body", "application/json", path="/api.png"),
+        response_record("small", 1, inline, "IMAGE/WEBP; a=b"),
+    ])
+    filters = {"content": "png-jpg-webp", "end_before": 2}
+    preview = preview_responses(client, filters)
+    assert (preview["flows"], preview["body_bytes"], preview["reclaimable_body_bytes"]) == (
+        2, len(shared) + len(inline), len(inline),
+    )
+    result = remove_responses(client, filters, preview)
+    assert result.status_code == 200, result.text
+    assert result.json()["reclaimed_bytes"] == 0
+    assert store.get_body_bytes("fallback", "response") == shared
+    assert store.get_body_bytes("json", "response") == b"json body"
+
+    filters = {"content": "png-jpg-webp"}
+    preview = preview_responses(client, filters)
+    assert (preview["flows"], preview["reclaimable_body_bytes"]) == (1, len(shared))
+    assert remove_responses(client, filters, preview).status_code == 200
+    with store._read_lock:
+        assert store._read_conn.execute("SELECT COUNT(*) FROM flow_response_bodies").fetchone()[0] == 0
+
+
+def test_response_cleanup_revalidates_selection_and_preflights_disk_space(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = client.app.state.store
+    store.upsert(response_record("original", 100, b"same size"))
+    filters = {"start_at": 100, "end_before": 200}
+    assert client.post(f"{RESPONSE_CLEANUP}/preview", json={"start_at": 100, "end_before": 100}).status_code == 422
+    stale = preview_responses(client, filters)
+    store.upsert(response_record("original", 1, b"same size"))
+    store.upsert(response_record("different", 100, b"same size"))
+    monkeypatch.setattr(store_module.shutil, "disk_usage", lambda _: SimpleNamespace(free=1))
+    assert remove_responses(client, filters, stale).status_code == 409
+    preview = preview_responses(client, filters)
+    assert preview["vacuum_available_bytes"] == 1
+    assert remove_responses(client, filters, preview, reclaim=True).status_code == 507
+    assert store.get_body_bytes("different", "response") == b"same size"
+    assert remove_responses(client, filters, preview).status_code == 200
+    assert store.get_body_bytes("different", "response") is None
+
+
+def test_search_index_mode_is_available_through_history_and_json_exports(client: TestClient) -> None:
+    store = client.app.state.store
+    store.upsert(response_record("original", 100, b"only in saved body"))
+    operation_id = str(uuid4())
+    changed = client.patch("/api/project/search-index", json={
+        "index_bodies": False, "operation_id": operation_id,
+    })
+    assert changed.status_code == 200, changed.text
+    assert changed.json() == {"index_bodies": False, "changed": True}
+    assert client.get(f"/api/project/compact/progress/{operation_id}").json()["phase"] == "done"
+    assert client.get("/api/project/compact").json()["search_index_bodies"] is False
+    assert client.get("/api/status").json()["search_index_bodies"] is False
+    params = {"search": "only in saved body"}
+    assert client.get("/api/flows", params=params).json()["items"] == []
+    assert client.get("/api/flows", params={**params, "search_bodies": "true"}).json()["items"][0]["id"] == "original"
+
+    exported = client.get("/api/project/export").json()
+    assert exported["search_index_bodies"] is False
+    assert exported["flows"][0]["response_body"] == "only in saved body"
+    assert client.patch("/api/project/search-index", json={"index_bodies": True}).status_code == 200
+    assert client.get("/api/flows", params=params).json()["items"][0]["id"] == "original"
+    store.import_project(exported)
+    assert not store.search_index_bodies()
+    assert store.page_summaries(search=params["search"])["items"] == []
+    assert store.get_body_bytes("original", "response") == b"only in saved body"

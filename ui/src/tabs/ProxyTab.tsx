@@ -182,7 +182,7 @@ export function ProxyTab({ methodFilterRequest }: { methodFilterRequest?: ProxyN
   };
 
   const reload = useCallback(async ({ showProgress = false, background = false } = {}) => {
-    if (background && pausedRef.current) return;
+    if (background && (pausedRef.current || filtersRef.current.searchBodies)) return;
     // A scheduled search already includes incoming traffic. A background
     // response must not settle progress before that search has even started.
     if (searchReloadTimer.current !== null) {
@@ -428,6 +428,22 @@ export function ProxyTab({ methodFilterRequest }: { methodFilterRequest?: ProxyN
               setHasMoreHistory(false);
               clearSelection();
               return;
+            case 'flows.responses_removed':
+              void reload();
+              return;
+            case 'search_index.changed':
+              setStatus((current) => current && { ...current, search_index_bodies: event.data.index_bodies });
+              if (filtersRef.current.search) {
+                invalidateHistoryRequest();
+                historyAnchor.current = undefined;
+                historyCursors.current = {};
+                historyPageRef.current = 0;
+                setNextHistoryCursor(null);
+                setHistoryPage(0);
+                setHistoryPageInput('1');
+                setFilters((current) => ({ ...current, searchBodies: undefined }));
+              }
+              return;
             case 'intercept.rules':
               setRules(event.data);
               return;
@@ -465,7 +481,7 @@ export function ProxyTab({ methodFilterRequest }: { methodFilterRequest?: ProxyN
             case 'flow.response_headers':
             case 'flow.response':
             case 'flow.error': {
-              if (pausedRef.current) return;
+              if (pausedRef.current || filtersRef.current.searchBodies) return;
               const flow = event.data;
               if (historySortRef.current.key !== 'started_at' || !historySortRef.current.desc) {
                 if (historyPageRef.current === 0) historyAnchor.current = undefined;
@@ -505,7 +521,7 @@ export function ProxyTab({ methodFilterRequest }: { methodFilterRequest?: ProxyN
           }
         },
       }),
-    [reload],
+    [invalidateHistoryRequest, reload],
   );
 
   const onToggleIntercept = useCallback(

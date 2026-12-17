@@ -89,6 +89,22 @@ def test_older_backup_is_upgraded_on_a_copy(tmp_path, version):
         prepared.cleanup()
 
 
+def test_sqlite_backup_carries_search_index_mode_and_original_bodies(tmp_path):
+    path = tmp_path / "metadata-search.sqlite"
+    with closing(FlowStore(path)) as source:
+        source.upsert(FlowRecord(id="stored", response_body=b"only in this body"))
+        source.set_search_index_bodies(False)
+    prepared = prepare_database(path)
+    try:
+        with closing(FlowStore(tmp_path / "restored.sqlite")) as target:
+            target.restore_database(prepared.path)
+            assert not target.search_index_bodies()
+            assert target.page_summaries(search="only in this body")["items"] == []
+            assert target.page_summaries(search="only in this body", search_bodies=True)["items"][0]["id"] == "stored"
+    finally:
+        prepared.cleanup()
+
+
 def test_v18_import_reindexes_signed_rowids_across_batches(tmp_path, monkeypatch):
     from app.db import schema
 

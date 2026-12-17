@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import gzip
+import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from app.db.store import FlowRecord, FlowStore, HistoryQueryCancelled
+from app.db import store as store_module
+from app.db.store import FlowRecord, FlowStore, HistoryQueryCancelled, RequestSnapshot
 
 
 SORTS = {
@@ -110,6 +113,78 @@ def test_search_probe_respects_filters_and_annotations(tmp_path):
         assert [row["id"] for row in page["items"]] == expected[:7]
         assert page["has_more"]
         assert all(row["bookmarked"] and row["annotation_color"] == "blue" for row in page["items"])
+    finally:
+        store.close()
+
+
+def test_metadata_index_preserves_header_search_and_can_scan_stored_bodies(tmp_path):
+    path = tmp_path / "metadata.sqlite"
+    store = FlowStore(path)
+    compressed = gzip.compress("Body-only STRAẞE [*]".encode(), mtime=0)
+    try:
+        for flow_id, host, timestamp in (("first", "keep.test", 1), ("second", "keep.test", 2), ("out", "other.test", 3)):
+            store.upsert(FlowRecord(
+                id=flow_id, scheme="https", method="POST", host=host, port=443, path="/test",
+                started_at=timestamp, status_code=200, response_body=compressed,
+                response_headers=[("Content-Type", "text/plain"), ("Content-Encoding", "gzip"),
+                                  ("X-Capture", "indexed-response-header")],
+                request_body=b"request-body-marker",
+                request_original=RequestSnapshot(
+                    method="POST", scheme="https", host=host, port=443, path="/older", http_version="HTTP/1.1",
+                    headers=[("X-Original", "indexed-original-header")], body=b"original-body-marker",
+                ),
+            ))
+        assert store.search_index_bodies()
+        assert len(store.page_summaries(search="body-only")["items"]) == 3
+
+        assert store.set_search_index_bodies(False)
+        assert not store.set_search_index_bodies(False)
+        for term in ("body-only", "request-body-marker", "original-body-marker"):
+            assert store.page_summaries(search=term)["items"] == []
+            assert len(store.page_summaries(search=term, search_bodies=True)["items"]) == 3
+        for term in ("https://keep.test/test", "indexed-response-header", "indexed-original-header"):
+            assert store.page_summaries(search=term)["items"]
+        assert store.get_body_bytes("first", "response") == compressed
+        scoped = dict(search="strasse [*]", search_bodies=True, methods=["POST"], limit=1,
+                      scope_predicate=lambda _scheme, host, _port, _path: host == "keep.test")
+        page = store.page_summaries(**scoped)
+        assert [row["id"] for row in page["items"]] == ["second"]
+        assert page["has_more"]
+        following = store.page_summaries(**scoped, anchor=page["anchor"], cursor=page["next_cursor"])
+        assert [row["id"] for row in following["items"]] == ["first"]
+        assert not following["has_more"]
+    finally:
+        store.close()
+
+    store = FlowStore(path)
+    try:
+        assert not store.search_index_bodies()
+        store.clear()
+        record = FlowRecord(id="new", path="/known", response_body=b"new body marker")
+        store.upsert(record)
+        assert store.page_summaries(search="known")["items"][0]["id"] == "new"
+        assert store.page_summaries(search="new body marker")["items"] == []
+        record.response_body = b"updated body marker"
+        store.upsert(record)
+        assert store.page_summaries(search="updated body marker")["items"] == []
+        assert store.page_summaries(search="updated body marker", search_bodies=True)["items"][0]["id"] == "new"
+        assert store.set_search_index_bodies(True)
+        assert store.page_summaries(search="updated body marker")["items"][0]["id"] == "new"
+    finally:
+        store.close()
+
+
+def test_failed_index_rebuild_rolls_back_the_setting_index_and_triggers(tmp_path, monkeypatch):
+    store = FlowStore(tmp_path / "failed.sqlite")
+    try:
+        store.upsert(FlowRecord(id="original", response_body=b"indexed unique word"))
+        monkeypatch.setattr(store_module, "search_expression", lambda *_args, **_kwargs: "missing_function()")
+        with pytest.raises(sqlite3.OperationalError, match="missing_function"):
+            store.set_search_index_bodies(False)
+        assert store.search_index_bodies()
+        assert store.page_summaries(search="indexed unique word")["items"][0]["id"] == "original"
+        store.upsert(FlowRecord(id="next", response_body=b"using the restored triggers"))
+        assert store.page_summaries(search="restored triggers")["items"][0]["id"] == "next"
     finally:
         store.close()
 

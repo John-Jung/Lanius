@@ -542,7 +542,8 @@ def test_storage_backfill_resumes_after_a_committed_batch(tmp_path, monkeypatch)
     with pytest.raises(RuntimeError, match="simulated process stop"):
         schema.migrate(conn)
 
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    # Later migrations wait until the backfill has finished.
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == schema._STORAGE_BACKFILL_VERSION
     assert conn.execute(
         "SELECT last_rowid FROM lanius_storage_backfill"
     ).fetchone() == (2,)
