@@ -1956,15 +1956,17 @@ class FlowStore:
             self._conn.execute(
                 """INSERT INTO fuzzer_runs
                 (id, mode, url, template, payload_sets, concurrency, delay, total,
-                 status, started_at, finished_at, error, http_mode)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 status, started_at, finished_at, error, http_mode,
+                 auto_content_length, use_host_header)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     status=excluded.status, finished_at=excluded.finished_at,
                     error=excluded.error""",
                 (run["id"], run["mode"], run["url"], run["template"],
                  json.dumps(run["payload_sets"]), run["speed"]["concurrency"],
                  run["speed"]["delay"], run["total"], run["status"],
-                 run["started_at"], run["finished_at"], run["error"], run.get("http_mode")),
+                 run["started_at"], run["finished_at"], run["error"], run.get("http_mode"),
+                 int(run.get("auto_content_length", True)), int(run.get("use_host_header", False))),
             )
             self._conn.commit()
 
@@ -2004,6 +2006,8 @@ class FlowStore:
         return [{
             "id": row["id"], "mode": row["mode"], "url": row["url"],
             "template": row["template"], "http_mode": row["http_mode"],
+            "auto_content_length": bool(row["auto_content_length"]),
+            "use_host_header": bool(row["use_host_header"]),
             "payload_sets": json.loads(row["payload_sets"]),
             "speed": {"concurrency": row["concurrency"], "delay": row["delay"]},
             "total": row["total"], "status": row["status"],
@@ -2193,12 +2197,14 @@ class FlowStore:
                     self._conn.execute(
                         """INSERT INTO fuzzer_runs
                         (id, mode, url, template, payload_sets, concurrency, delay,
-                         total, status, started_at, finished_at, error, http_mode)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                         total, status, started_at, finished_at, error, http_mode,
+                         auto_content_length, use_host_header)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                         (run["id"], run["mode"], run["url"], run["template"],
                          json.dumps(run.get("payload_sets", [])), speed.get("concurrency", 5),
                          speed.get("delay", 0), run["total"], run["status"],
-                         run["started_at"], run.get("finished_at"), run.get("error"), run.get("http_mode")),
+                         run["started_at"], run.get("finished_at"), run.get("error"), run.get("http_mode"),
+                         int(run.get("auto_content_length", True)), int(run.get("use_host_header", False))),
                     )
                     for result in run.get("results", []):
                         self._conn.execute(

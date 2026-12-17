@@ -32,7 +32,7 @@ from .history_index import (
     REQUEST_NUMBER_MIGRATION,
 )
 
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 
 # The index can span gigabytes. Persist a cursor so a stopped startup resumes
 # after its last committed range, with a bounded amount of WAL per range.
@@ -306,6 +306,10 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     ),
     22: ("ALTER TABLE flows ADD COLUMN response_body_removed INTEGER NOT NULL DEFAULT 0",),
     23: SEARCH_MODE_MIGRATION,
+    24: (
+        "ALTER TABLE fuzzer_runs ADD COLUMN auto_content_length INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE fuzzer_runs ADD COLUMN use_host_header INTEGER NOT NULL DEFAULT 0",
+    ),
 }
 
 

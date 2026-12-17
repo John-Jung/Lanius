@@ -201,6 +201,26 @@ def test_parse_request_template_rejects_garbage() -> None:
         parse_request_template("http://h", "GET\n\n")
 
 
+def test_parse_request_template_can_take_the_destination_from_host() -> None:
+    payload = parse_request_template(
+        "https://old.test", "GET /next?q=1 HTTP/1.1\nHost: new.test:8443\n\n", True,
+    )
+    assert payload["url"] == "https://new.test:8443/next?q=1"
+    absolute = parse_request_template(
+        "http://old.test", "GET http://ignored.test/path HTTP/1.1\nHost: [::1]:8080\n\n", True,
+    )
+    assert absolute["url"] == "http://[::1]:8080/path"
+
+
+@pytest.mark.parametrize("headers", [
+    "", "Host: one\nHost: two", "Host: user@site", "Host: a/b", "Host: a b",
+    "Host: a:99999", "Host: a:port",
+])
+def test_host_destination_rejects_ambiguous_hosts(headers) -> None:
+    with pytest.raises(FuzzerError):
+        parse_request_template("https://old.test", f"GET / HTTP/1.1\n{headers}\n\n", True)
+
+
 # --- API + real runs ---------------------------------------------------
 
 
@@ -244,6 +264,37 @@ def test_plan_rejects_unknown_mode(client) -> None:
         },
     )
     assert res.status_code == 400
+
+
+@pytest.mark.parametrize("body", [
+    {"url": "ftp://h", "template": f"GET /{OPEN}a{CLOSE} HTTP/1.1\nHost: h\n\n"},
+    {"url": "http://", "template": f"GET /{OPEN}a{CLOSE} HTTP/1.1\nHost: h\n\n"},
+    {"url": "http://h", "template": f"GET /{OPEN}a{CLOSE} HTTP/1.1\n\n", "use_host_header": True},
+    {"url": "http://h", "template": f"GET /{OPEN}a{CLOSE} HTTP/1.1\nHost: a\nHost: b\n\n",
+     "use_host_header": True},
+    {"url": "h", "template": f"GET /{OPEN}a{CLOSE} HTTP/1.1\nHost: h\n\n", "use_host_header": True},
+])
+def test_unfixable_destination_is_rejected_before_any_request(client, body) -> None:
+    # Otherwise every request of the run fails the same way, each one
+    # written and published as a result.
+    for endpoint in ("/api/fuzzer/plan", "/api/fuzzer/runs"):
+        res = client.post(endpoint, json={**body, "payload_sets": [["1"]]})
+        assert res.status_code == 400, endpoint
+    assert client.get("/api/fuzzer/runs").json()["items"] == []
+
+
+@pytest.mark.parametrize("body", [
+    # A Host whose value is only ever a payload is still one Host header.
+    {"url": "https://h", "template": f"GET / HTTP/1.1\nHost: {OPEN}{CLOSE}\n\n", "use_host_header": True},
+    # Only the scheme matters once the Host header picks the server.
+    {"url": "https://", "template": f"GET / HTTP/1.1\nHost: {OPEN}a{CLOSE}\n\n", "use_host_header": True},
+    # An absolute-form request line does not need a host in the URL.
+    {"url": "http://", "template": f"GET http://h/{OPEN}a{CLOSE} HTTP/1.1\n\n"},
+])
+def test_payload_dependent_destinations_are_planned(client, body) -> None:
+    res = client.post("/api/fuzzer/plan", json={**body, "payload_sets": [["1"]]})
+    assert res.status_code == 200, res.text
+    assert res.json()["total"] == 1
 
 
 def wait_for(client, run_id: str, timeout: float = 20.0) -> dict:
@@ -408,6 +459,28 @@ def test_run_history_survives_engine_restart(tmp_path, target) -> None:
         assert [item["payloads"][0] for item in restored["results"]] == ["wrong", "letmein"]
         assert started["id"] in [item["id"] for item in reopened.get("/api/fuzzer/runs").json()["items"]]
         assert reopened.app.state.engine.fuzzer.runs[started["id"]].results == []
+
+
+def test_host_header_run_sends_to_the_substituted_host(tmp_path, target) -> None:
+    settings = Settings(
+        proxy_port=free_port(), api_port=free_port(), data_dir=tmp_path,
+        db_path=tmp_path / "host.sqlite", confdir=tmp_path / "mitm",
+    )
+    authority = target.removeprefix("http://")
+    template = f"GET /login?pw=x HTTP/1.1\nHost: {OPEN}nowhere.invalid{CLOSE}\n\n"
+    with TestClient(create_app(settings), base_url="http://127.0.0.1") as first:
+        started = first.post("/api/fuzzer/runs", json={
+            "url": "http://nowhere.invalid", "template": template,
+            "payload_sets": [[authority]], "use_host_header": True,
+            "auto_content_length": False,
+        }).json()
+        assert started["use_host_header"] is True
+        done = wait_for(first, started["id"])
+        assert [item["status_code"] for item in done["results"]] == [403]
+    with TestClient(create_app(settings), base_url="http://127.0.0.1") as reopened:
+        restored = reopened.get(f"/api/fuzzer/runs/{started['id']}").json()
+        assert restored["use_host_header"] is True
+        assert restored["auto_content_length"] is False
 
 
 @pytest.mark.asyncio

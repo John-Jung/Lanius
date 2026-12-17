@@ -86,8 +86,13 @@ def build_flow(
     body: str | bytes = "",
     http_version: str = "HTTP/1.1",
     encode_content_body: bool = True,
+    auto_content_length: bool = True,
 ) -> http.HTTPFlow:
-    """Build a replay from editor text or the exact captured wire bytes."""
+    """Build a replay from editor text or the exact captured wire bytes.
+
+    With ``auto_content_length`` off the editor's Content-Length goes out
+    unchanged, even when it disagrees with the body, for framing tests.
+    """
     if http_version not in ("HTTP/1.0", "HTTP/1.1", "HTTP/2", "HTTP/2.0", "HTTP/3", "HTTP/3.0"):
         raise ReplayError(f"unsupported HTTP version: {http_version!r}")
     parts = urlsplit(url)
@@ -127,6 +132,8 @@ def build_flow(
     # none of it. Re-derive it from the bytes actually being sent, which is
     # also what keeps it right after the body was edited or re-encoded.
     raw = flow.request.raw_content or b""
+    if not auto_content_length:
+        return flow
     if raw:
         flow.request.headers["content-length"] = str(len(raw))
     elif "content-length" in flow.request.headers:

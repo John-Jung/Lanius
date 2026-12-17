@@ -75,6 +75,5 @@ export function AnalyticsSection() {
       <li>{t('analytics.sentFeatures')}</li>
     </ul>
     <p className="muted">{t('analytics.never')}</p>
-    <p className="muted">{t('analytics.storage', { region: status?.region ?? 'EU' })}</p>
   </section>;
 }

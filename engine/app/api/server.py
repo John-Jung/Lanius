@@ -191,6 +191,7 @@ class ReplayRequest(BaseModel):
     body_hex: str | None = Field(default=None, max_length=2 * MAX_HEX_BODY_BYTES)
     http_version: str = "HTTP/1.1"
     http_mode: HttpMode | None = None
+    auto_content_length: bool = True
     timeout: float = 30.0
 
 
@@ -378,6 +379,8 @@ class CaptureRestriction(BaseModel):
 
 class FuzzRunBody(BaseModel):
     http_mode: HttpMode | None = None
+    auto_content_length: bool = True
+    use_host_header: bool = False
     url: str
     template: str
     mode: str = "single_position"
@@ -2721,6 +2724,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     body=req.body,
                     http_version=req.http_version,
                     encode_content_body=auto_decompress_enabled(store),
+                    auto_content_length=req.auto_content_length,
                 )
             else:
                 if req.body:
@@ -2965,6 +2969,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 mode=body.mode,  # type: ignore[arg-type]
                 template=body.template,
                 payload_sets=body.payload_sets,
+                url=body.url,
+                use_host_header=body.use_host_header,
             )
         except FuzzerError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -3010,6 +3016,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     payload_sets=_resolve_payload_sets(body),
                     speed=_speed(body),
                     http_mode=body.http_mode,
+                    auto_content_length=body.auto_content_length,
+                    use_host_header=body.use_host_header,
                 )
         except FuzzerError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

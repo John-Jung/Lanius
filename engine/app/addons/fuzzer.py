@@ -10,10 +10,12 @@ from __future__ import annotations
 import asyncio
 import itertools
 import logging
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Iterator, Literal, Sequence
+from urllib.parse import urlsplit
 
 from ..http_protocol import HttpMode, project_mode, validate_mode
 
@@ -239,6 +241,10 @@ class FuzzRun:
     template: str
     total: int
     http_mode: HttpMode | None = None
+    #: Recompute Content-Length from each rendered body.
+    auto_content_length: bool = True
+    #: Send each request to the server its rendered Host header names.
+    use_host_header: bool = False
     payload_sets: list[list[str]] = field(default_factory=list)
     speed: RunSpeed = field(default_factory=lambda: RunSpeed())
     results: list[RunResult] = field(default_factory=list)
@@ -257,6 +263,8 @@ class FuzzRun:
             "id": self.id,
             "mode": self.mode,
             "http_mode": self.http_mode,
+            "auto_content_length": self.auto_content_length,
+            "use_host_header": self.use_host_header,
             "url": self.url,
             "status": self.status,
             "total": self.total,
@@ -280,6 +288,8 @@ class FuzzRun:
         return cls(
             id=data["id"], mode=data["mode"], url=data["url"],
             template=data["template"], total=data["total"], http_mode=data.get("http_mode"),
+            auto_content_length=data.get("auto_content_length", True),
+            use_host_header=data.get("use_host_header", False),
             payload_sets=data["payload_sets"], speed=RunSpeed(**data["speed"]),
             results=[RunResult(**item) for item in data.get("results", [])],
             completed_count=data.get("completed", len(data.get("results", []))),
@@ -288,7 +298,64 @@ class FuzzRun:
         )
 
 
-def parse_request_template(url: str, text: str) -> dict[str, Any]:
+def _host_destination(url: str, target: str, headers: list[list[str]]) -> str:
+    """The absolute URL for a request whose Host header names the server.
+
+    The target URL then only contributes the scheme. Decided here, before
+    anything resolves or connects, so scope egress sees the real server.
+    """
+    hosts = [value for name, value in headers if name.lower() == "host"]
+    if len(hosts) != 1 or not hosts[0] or re.search(r"[\s/?#@\\]", hosts[0]):
+        raise FuzzerError("the request needs exactly one valid Host header")
+    scheme = urlsplit(url).scheme.lower()
+    if scheme not in ("http", "https"):
+        raise FuzzerError("the target URL must start with http:// or https://")
+    try:
+        authority = urlsplit(f"{scheme}://{hosts[0]}")
+        authority.port  # Raises on a malformed or out-of-range port.
+    except ValueError as exc:
+        raise FuzzerError(f"invalid Host header: {hosts[0]!r}") from exc
+    if not authority.hostname:
+        raise FuzzerError(f"invalid Host header: {hosts[0]!r}")
+    if target.lower().startswith(("http://", "https://")):
+        # An absolute-form target keeps its path; the Host header still
+        # decides the server, as it does for every other request here.
+        parts = urlsplit(target)
+        target = parts.path + (f"?{parts.query}" if parts.query else "")
+    return f"{scheme}://{hosts[0]}{'' if target.startswith('/') else '/'}{target}"
+
+
+def validate_target(url: str, template: str, use_host_header: bool = False) -> None:
+    """Reject a destination that no payload could repair.
+
+    Checked once before a run starts. Left to the per-request path these
+    would fail every one of up to ``MAX_REQUESTS`` requests the same way,
+    each written and published as a result. Anything a payload can change
+    (the Host value, the request line) is still decided per request.
+    """
+    try:
+        parts = urlsplit(url)
+    except ValueError as exc:
+        raise FuzzerError(f"invalid target URL: {url!r}") from exc
+    if parts.scheme.lower() not in ("http", "https"):
+        raise FuzzerError("the target URL must start with http:// or https://")
+    head = strip_markers(template).replace("\r\n", "\n").split("\n\n", 1)[0]
+    lines = [line for line in head.split("\n") if line]
+    if use_host_header:
+        hosts = [
+            line for line in lines[1:]
+            if ":" in line and line.partition(":")[0].strip().lower() == "host"
+        ]
+        if len(hosts) != 1:
+            raise FuzzerError("the request needs exactly one Host header")
+        return
+    request_line = lines[0].split() if lines else []
+    absolute_target = len(request_line) > 1 and request_line[1].lower().startswith(("http://", "https://"))
+    if not absolute_target and not parts.hostname:
+        raise FuzzerError(f"invalid target URL: {url!r}")
+
+
+def parse_request_template(url: str, text: str, use_host_header: bool = False) -> dict[str, Any]:
     """Parse raw HTTP text (markers already substituted) into a send payload."""
     normalized = text.replace("\r\n", "\n")
     separator = normalized.find("\n\n")
@@ -310,12 +377,15 @@ def parse_request_template(url: str, text: str) -> dict[str, Any]:
             continue
         headers.append([name.strip(), value.strip()])
 
-    base = url.rstrip("/")
-    absolute = (
-        target
-        if target.lower().startswith(("http://", "https://"))
-        else f"{base}{'' if target.startswith('/') else '/'}{target}"
-    )
+    if use_host_header:
+        absolute = _host_destination(url, target, headers)
+    else:
+        base = url.rstrip("/")
+        absolute = (
+            target
+            if target.lower().startswith(("http://", "https://"))
+            else f"{base}{'' if target.startswith('/') else '/'}{target}"
+        )
     return {"url": absolute, "method": method, "headers": headers, "body": body,
             "http_version": parts[2] if len(parts) > 2 else "HTTP/1.1"}
 
@@ -381,6 +451,8 @@ class FuzzerAddon:
         mode: RunMode,
         template: str,
         payload_sets: Sequence[Sequence[str]],
+        url: str | None = None,
+        use_host_header: bool = False,
     ) -> int:
         if mode not in RUN_MODES:
             raise FuzzerError(f"unknown run type: {mode!r}")
@@ -390,6 +462,8 @@ class FuzzerAddon:
             raise FuzzerError(
                 f"run would send {total} requests (limit {MAX_REQUESTS})"
             )
+        if url is not None:
+            validate_target(url, template, use_host_header)
         return total
 
     async def start(
@@ -401,9 +475,12 @@ class FuzzerAddon:
         payload_sets: Sequence[Sequence[str]],
         speed: RunSpeed | None = None,
         http_mode: HttpMode | None = None,
+        auto_content_length: bool = True,
+        use_host_header: bool = False,
     ) -> FuzzRun:
         total = self.plan(
-            mode=mode, template=template, payload_sets=payload_sets
+            mode=mode, template=template, payload_sets=payload_sets,
+            url=url, use_host_header=use_host_header,
         )
         try:
             selected_mode = validate_mode(http_mode) if http_mode is not None else (project_mode(self.store) if self.store else "auto")
@@ -415,6 +492,8 @@ class FuzzerAddon:
             url=url,
             template=template,
             http_mode=selected_mode,
+            auto_content_length=auto_content_length,
+            use_host_header=use_host_header,
             total=total,
             payload_sets=[list(items) for items in payload_sets],
             # Falls back to the addon's configured default, so an
@@ -486,11 +565,12 @@ class FuzzerAddon:
             try:
                 # Building requests is pure CPU work: keep it off the loop.
                 payload = await asyncio.to_thread(
-                    _render_request, run.url, run.template, slots
+                    _render_request, run.url, run.template, slots, run.use_host_header
                 )
                 flow = build_flow(
                     **payload,
                     encode_content_body=self.replay.auto_decompress,
+                    auto_content_length=run.auto_content_length,
                 )
                 record = await self.replay.send(
                     flow, http_mode=run.http_mode, source="fuzzer",
@@ -594,6 +674,6 @@ class FuzzerAddon:
 
 
 def _render_request(
-    url: str, template: str, slots: list[str | None]
+    url: str, template: str, slots: list[str | None], use_host_header: bool = False
 ) -> dict[str, Any]:
-    return parse_request_template(url, apply_payloads(template, slots))
+    return parse_request_template(url, apply_payloads(template, slots), use_host_header)

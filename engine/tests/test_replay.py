@@ -291,6 +291,32 @@ def test_content_length_is_set_for_bodies(client, echo_server) -> None:
     assert "body=12345" in data["body"]
 
 
+def test_manual_content_length_is_sent_unchanged() -> None:
+    headers = [["Host", "example.com"], ["Content-Length", "3"]]
+    automatic = build_flow(url="http://example.com/", method="POST", headers=headers, body="12345")
+    manual = build_flow(
+        url="http://example.com/", method="POST", headers=headers, body="12345",
+        auto_content_length=False,
+    )
+    assert automatic.request.headers["content-length"] == "5"
+    assert manual.request.headers["content-length"] == "3"
+    assert manual.request.raw_content == b"12345"
+
+
+def test_manual_content_length_reaches_the_server(client, echo_server) -> None:
+    # The server trusts the header, so it reads only the announced bytes.
+    data = client.post(
+        "/api/replay/send",
+        json={
+            "url": f"{echo_server}/cl", "method": "POST", "body": "12345",
+            "headers": [["Host", "echo"], ["Content-Length", "3"]],
+            "auto_content_length": False,
+        },
+    ).json()
+    assert "body=123\n" in data["body"] + "\n"
+    assert "body=12345" not in data["body"]
+
+
 def test_hex_editor_preview_uses_the_replay_charset(client) -> None:
     response = client.post(
         "/api/replay/body-hex",
