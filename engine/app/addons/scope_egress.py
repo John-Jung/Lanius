@@ -19,6 +19,10 @@ from mitmproxy import dns, http, tcp, udp
 
 BLOCKED_METADATA = "lanius.scope_egress_blocked"
 RAW_BLOCKED_ERROR = "Lockdown scope guard blocked raw proxy traffic"
+#: Set by Replay/Fuzzer when the editor's Content-Length goes out as written.
+#: Bytes past that length reach the authorized server as a second request
+#: the guard never saw, so the option is refused while the guard is active.
+MANUAL_FRAMING_METADATA = "lanius.manual_content_length"
 
 
 def _scope_hosts(request: http.Request) -> set[str]:
@@ -150,6 +154,12 @@ class ScopeEgressGuardAddon:
             return True
         request = flow.request
         path = request.path.split("?", 1)[0] or "/"
+        if flow.metadata.get(MANUAL_FRAMING_METADATA):
+            if publish:
+                self._mark_and_publish(
+                    flow, request.scheme or "http", request.pretty_host, request.port, path,
+                )
+            return False
         paths = _scope_paths(path)
         # Host/:authority is editable independently from the socket target.
         # Both must be scoped before either destination is authorized.

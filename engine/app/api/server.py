@@ -2700,6 +2700,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True}
 
     # --- replay (M3) ----------------------------------------------------
+    def _require_automatic_framing(auto_content_length: bool) -> None:
+        """Refuse a manual Content-Length while the scope guard is active.
+
+        Bytes past the announced length reach the authorized server as a
+        second request the guard never checked. The guard refuses the flow
+        as well; refusing here first gives the UI a clear 423.
+        """
+        if not auto_content_length and lockdown.scope_egress_effective:
+            raise LockdownBlocked("manual Content-Length")
+
     @app.post("/api/replay/body-hex")
     async def replay_body_hex(req: ReplayBodyPreview) -> dict[str, str]:
         try:
@@ -2715,6 +2725,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/replay/send")
     async def replay_send(req: ReplayRequest, request: Request) -> dict[str, Any]:
+        _require_automatic_framing(req.auto_content_length)
         try:
             if req.body_hex is None:
                 flow = build_flow(
@@ -3007,6 +3018,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/fuzzer/runs")
     async def fuzzer_start(body: FuzzRunBody) -> dict[str, Any]:
+        _require_automatic_framing(body.auto_content_length)
         try:
             async with project_import_lock:
                 run = await engine.fuzzer.start(

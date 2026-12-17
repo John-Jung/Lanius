@@ -79,6 +79,29 @@ def test_http_requests_are_killed_outside_scope(tmp_path) -> None:
     store.close()
 
 
+def test_a_manual_content_length_is_refused_even_in_scope(tmp_path) -> None:
+    # Bytes past the announced length would reach the authorized server as
+    # a second request the guard never checked.
+    store, scope, policy, broker, addon, _early = guarded(tmp_path)
+    scope.add_rule(host="allowed.test")
+    queue = broker.subscribe()
+    headers = [["Host", "allowed.test"], ["Content-Length", "1"]]
+    manual = build_flow(
+        url="http://allowed.test/", method="POST", headers=headers, body="12345",
+        auto_content_length=False,
+    )
+    automatic = build_flow(url="http://allowed.test/", method="POST", headers=headers, body="12345")
+
+    assert addon.allows_http(manual) is False
+    assert manual.metadata[BLOCKED_METADATA] is True
+    assert queue.get_nowait()["data"]["host"] == "allowed.test"
+    assert addon.allows_http(automatic) is True
+
+    policy.set_project(False)
+    assert addon.allows_http(manual) is True
+    store.close()
+
+
 def test_http_requests_in_scope_are_left_alive(tmp_path) -> None:
     store, scope, _policy, _broker, addon, early = guarded(tmp_path)
     scope.add_rule(host="allowed.test", path="/api/*")
@@ -478,6 +501,44 @@ async def test_zoned_ipv6_exclusion_blocks_proxy_and_replay_before_connect(tmp_p
             replayed = await engine.replay.send(build_flow(url=url))
             assert replayed.error
             assert accepted == []
+        finally:
+            await engine.stop()
+            store.close()
+
+
+@pytest.mark.asyncio
+async def test_manual_content_length_replay_never_reaches_an_in_scope_server(tmp_path):
+    accepted = []
+
+    async def target(reader, writer):
+        accepted.append(True)
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(target, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    store, scope, policy, broker, _, _ = guarded(tmp_path)
+    scope.add_rule(host="127.0.0.1")
+    settings = Settings(proxy_port=free_port(), api_port=free_port(), data_dir=tmp_path,
+                        db_path=tmp_path / "guard.sqlite", confdir=tmp_path / "mitm")
+    engine = ProxyEngine(settings, store, broker, policy)
+    async with server:
+        await engine.start()
+        try:
+            headers = [["Host", f"127.0.0.1:{port}"], ["Content-Length", "1"]]
+            manual = build_flow(
+                url=f"http://127.0.0.1:{port}/", method="POST", headers=headers, body="12345",
+                auto_content_length=False,
+            )
+            replayed = await engine.replay.send(manual)
+            assert replayed.error
+            assert accepted == []
+            # The same request with automatic framing is in scope and goes out.
+            automatic = build_flow(url=f"http://127.0.0.1:{port}/", method="POST", headers=headers, body="12345")
+            assert (await engine.replay.send(automatic)).status_code == 200
+            assert accepted == [True]
         finally:
             await engine.stop()
             store.close()

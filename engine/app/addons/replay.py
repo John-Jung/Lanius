@@ -30,6 +30,7 @@ from ..content_encoding import (
 )
 from ..db.store import FlowRecord, FlowStore
 from .capture import SOURCE_KEY
+from .scope_egress import MANUAL_FRAMING_METADATA
 
 logger = logging.getLogger(__name__)
 
@@ -133,6 +134,8 @@ def build_flow(
     # also what keeps it right after the body was edited or re-encoded.
     raw = flow.request.raw_content or b""
     if not auto_content_length:
+        # The scope guard refuses this while it is active: see the key.
+        flow.metadata[MANUAL_FRAMING_METADATA] = True
         return flow
     if raw:
         flow.request.headers["content-length"] = str(len(raw))

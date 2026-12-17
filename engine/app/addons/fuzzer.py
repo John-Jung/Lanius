@@ -298,6 +298,28 @@ class FuzzRun:
         )
 
 
+def _check_host_value(scheme: str, host: str) -> None:
+    """Reject a Host header value that cannot name one server."""
+    if not host or re.search(r"[\s/?#@\\]", host):
+        raise FuzzerError(f"invalid Host header: {host!r}")
+    try:
+        authority = urlsplit(f"{scheme}://{host}")
+        authority.port  # Raises on a malformed or out-of-range port.
+    except ValueError as exc:
+        raise FuzzerError(f"invalid Host header: {host!r}") from exc
+    if not authority.hostname:
+        raise FuzzerError(f"invalid Host header: {host!r}")
+
+
+def _is_host_line(line: str) -> bool:
+    return ":" in line and line.partition(":")[0].strip().lower() == "host"
+
+
+def _head_lines(text: str) -> list[str]:
+    head = text.replace("\r\n", "\n").split("\n\n", 1)[0]
+    return [line for line in head.split("\n") if line]
+
+
 def _host_destination(url: str, target: str, headers: list[list[str]]) -> str:
     """The absolute URL for a request whose Host header names the server.
 
@@ -305,18 +327,12 @@ def _host_destination(url: str, target: str, headers: list[list[str]]) -> str:
     anything resolves or connects, so scope egress sees the real server.
     """
     hosts = [value for name, value in headers if name.lower() == "host"]
-    if len(hosts) != 1 or not hosts[0] or re.search(r"[\s/?#@\\]", hosts[0]):
-        raise FuzzerError("the request needs exactly one valid Host header")
+    if len(hosts) != 1:
+        raise FuzzerError("the request needs exactly one Host header")
     scheme = urlsplit(url).scheme.lower()
     if scheme not in ("http", "https"):
         raise FuzzerError("the target URL must start with http:// or https://")
-    try:
-        authority = urlsplit(f"{scheme}://{hosts[0]}")
-        authority.port  # Raises on a malformed or out-of-range port.
-    except ValueError as exc:
-        raise FuzzerError(f"invalid Host header: {hosts[0]!r}") from exc
-    if not authority.hostname:
-        raise FuzzerError(f"invalid Host header: {hosts[0]!r}")
+    _check_host_value(scheme, hosts[0])
     if target.lower().startswith(("http://", "https://")):
         # An absolute-form target keeps its path; the Host header still
         # decides the server, as it does for every other request here.
@@ -337,22 +353,28 @@ def validate_target(url: str, template: str, use_host_header: bool = False) -> N
         parts = urlsplit(url)
     except ValueError as exc:
         raise FuzzerError(f"invalid target URL: {url!r}") from exc
-    if parts.scheme.lower() not in ("http", "https"):
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https"):
         raise FuzzerError("the target URL must start with http:// or https://")
-    head = strip_markers(template).replace("\r\n", "\n").split("\n\n", 1)[0]
-    lines = [line for line in head.split("\n") if line]
+    lines = _head_lines(strip_markers(template))
     if use_host_header:
-        hosts = [
-            line for line in lines[1:]
-            if ":" in line and line.partition(":")[0].strip().lower() == "host"
-        ]
-        if len(hosts) != 1:
+        if sum(_is_host_line(line) for line in lines[1:]) != 1:
             raise FuzzerError("the request needs exactly one Host header")
+        # A Host line without a marker is sent as written, so its value
+        # can be checked now. One with a marker is checked per request.
+        written = [line for line in _head_lines(template)[1:] if _is_host_line(line)]
+        if len(written) == 1 and OPEN_MARKER not in written[0]:
+            _check_host_value(scheme, written[0].partition(":")[2].strip())
         return
     request_line = lines[0].split() if lines else []
-    absolute_target = len(request_line) > 1 and request_line[1].lower().startswith(("http://", "https://"))
-    if not absolute_target and not parts.hostname:
-        raise FuzzerError(f"invalid target URL: {url!r}")
+    if len(request_line) > 1 and request_line[1].lower().startswith(("http://", "https://")):
+        return  # An absolute-form request line names the server itself.
+    try:
+        if not parts.hostname:
+            raise ValueError
+        parts.port  # Raises on a malformed or out-of-range port.
+    except ValueError as exc:
+        raise FuzzerError(f"invalid target URL: {url!r}") from exc
 
 
 def parse_request_template(url: str, text: str, use_host_header: bool = False) -> dict[str, Any]:

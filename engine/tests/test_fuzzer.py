@@ -273,6 +273,12 @@ def test_plan_rejects_unknown_mode(client) -> None:
     {"url": "http://h", "template": f"GET /{OPEN}a{CLOSE} HTTP/1.1\nHost: a\nHost: b\n\n",
      "use_host_header": True},
     {"url": "h", "template": f"GET /{OPEN}a{CLOSE} HTTP/1.1\nHost: h\n\n", "use_host_header": True},
+    {"url": "http://h:99999", "template": f"GET /{OPEN}a{CLOSE} HTTP/1.1\nHost: h\n\n"},
+    {"url": "http://h:port", "template": f"GET /{OPEN}a{CLOSE} HTTP/1.1\nHost: h\n\n"},
+    # A Host written without a marker goes out as is, so it is checked now.
+    {"url": "http://h", "template": f"GET /{OPEN}a{CLOSE} HTTP/1.1\nHost: a b\n\n", "use_host_header": True},
+    {"url": "http://h", "template": f"GET /{OPEN}a{CLOSE} HTTP/1.1\nHost: a:99999\n\n", "use_host_header": True},
+    {"url": "http://h", "template": f"GET /{OPEN}a{CLOSE} HTTP/1.1\nHost:\n\n", "use_host_header": True},
 ])
 def test_unfixable_destination_is_rejected_before_any_request(client, body) -> None:
     # Otherwise every request of the run fails the same way, each one
@@ -290,6 +296,8 @@ def test_unfixable_destination_is_rejected_before_any_request(client, body) -> N
     {"url": "https://", "template": f"GET / HTTP/1.1\nHost: {OPEN}a{CLOSE}\n\n", "use_host_header": True},
     # An absolute-form request line does not need a host in the URL.
     {"url": "http://", "template": f"GET http://h/{OPEN}a{CLOSE} HTTP/1.1\n\n"},
+    # A payload decides whether this Host is valid, so only a request can tell.
+    {"url": "https://h", "template": f"GET / HTTP/1.1\nHost: a:{OPEN}99999{CLOSE}\n\n", "use_host_header": True},
 ])
 def test_payload_dependent_destinations_are_planned(client, body) -> None:
     res = client.post("/api/fuzzer/plan", json={**body, "payload_sets": [["1"]]})

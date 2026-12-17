@@ -105,6 +105,28 @@ def test_scope_egress_is_project_owned_and_only_effective_with_lockdown(client) 
     assert client.app.state.engine.master.options.connection_strategy == "eager"
 
 
+def test_manual_content_length_is_refused_while_the_scope_guard_is_active(client) -> None:
+    replay = {
+        "url": "http://127.0.0.1:9/", "method": "POST", "body": "12345",
+        "headers": [["Host", "127.0.0.1"], ["Content-Length", "3"]], "auto_content_length": False,
+    }
+    fuzz = {
+        "url": "http://127.0.0.1:9", "template": "GET /{{a}} HTTP/1.1\nHost: h\n\n",
+        "payload_sets": [["1"]], "auto_content_length": False,
+    }
+    client.put("/api/lockdown/scope-egress", json={"enabled": True})
+    client.put("/api/lockdown/project", json={"enabled": True})
+    for endpoint, body in (("/api/replay/send", replay), ("/api/fuzzer/runs", fuzz)):
+        res = client.post(endpoint, json=body)
+        assert res.status_code == 423, endpoint
+        assert res.json() == {"detail": "LOCKDOWN_MODE_BLOCKED"}
+    assert client.get("/api/fuzzer/runs").json()["items"] == []
+
+    # The guard, not Lockdown alone, is what the option conflicts with.
+    client.put("/api/lockdown/scope-egress", json={"enabled": False})
+    assert client.post("/api/replay/send", json={**replay, "timeout": 1}).status_code != 423
+
+
 def test_global_env_forces_it_on(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("LANIUS_LOCKDOWN_GLOBAL", "1")
     with TestClient(make_app(tmp_path), base_url="http://127.0.0.1") as c:
