@@ -328,4 +328,56 @@ describe('MCP settings', () => {
     expect((field as HTMLInputElement).value).toBe('13001');
     expect(vi.mocked(fetch)).toHaveBeenCalledWith('http://127.0.0.1:13001/api/mcp', undefined);
   });
+
+  it('opens remote access on a chosen address and advertises that endpoint', async () => {
+    const remotePosts: unknown[] = [];
+    mcp = {
+      ...mcp,
+      remote: {
+        available: true,
+        active: false,
+        running: false,
+        host: null,
+        port: null,
+        urls: [],
+        addresses: [
+          { host: '127.0.0.1', label: 'This machine only' },
+          { host: '0.0.0.0', label: 'All interfaces' },
+          { host: '100.84.68.105', label: '100.84.68.105' },
+        ],
+      },
+    };
+    const base = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input).includes('/api/mcp') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as { remote?: { host: string; port: number } };
+        remotePosts.push(body.remote);
+        if (body.remote) {
+          const { host, port } = body.remote;
+          mcp = {
+            ...mcp,
+            auth_required: true,
+            token: 'tok',
+            remote: {
+              ...mcp.remote!, active: true, running: true, host, port, exposed: true,
+              urls: [`http://${host}:${port}/mcp/mcp`],
+            },
+          };
+        }
+        return jsonResponse(mcp);
+      }
+      return base(input, init);
+    });
+    const user = userEvent.setup();
+    render(<McpSection />);
+    await user.selectOptions(await screen.findByLabelText(t('mcp.remoteBind')), '100.84.68.105');
+    expect(screen.getByText(t('mcp.remoteExposed'))).toBeTruthy();
+    await user.click(screen.getByLabelText(t('mcp.remoteEnable')));
+    await waitFor(() => expect(remotePosts).toEqual([{ host: '100.84.68.105', port: 12955 }]));
+    const url = 'http://100.84.68.105:12955/mcp/mcp';
+    expect(await screen.findByText(url)).toBeTruthy();
+    expect(screen.getByText(`claude mcp add --transport http --scope user lanius ${url} --header "Authorization: Bearer tok"`)).toBeTruthy();
+    // The token cannot be switched off underneath the open listener.
+    expect((screen.getByLabelText(t('mcp.auth')) as HTMLInputElement).disabled).toBe(true);
+  });
 });

@@ -890,6 +890,22 @@ export interface McpState {
   host: string;
   port: number;
   tools: McpTool[];
+  /** Optional MCP-only listener beyond loopback. Absent on older engines. */
+  remote?: McpRemoteState;
+}
+
+export interface McpRemoteState {
+  available: boolean;
+  /** Remote access is switched on (it may still have failed to bind). */
+  active?: boolean;
+  running?: boolean;
+  host?: string | null;
+  port?: number | null;
+  error?: string | null;
+  exposed?: boolean;
+  /** One per reachable address; several when bound to all interfaces. */
+  urls?: string[];
+  addresses: BindAddress[];
 }
 
 export interface BindAddress {

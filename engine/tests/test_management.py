@@ -161,3 +161,46 @@ async def test_configured_upstream_cannot_relay_a_management_tunnel(tmp_path):
         finally:
             await proxy.stop()
             proxy.store.close()
+
+
+async def test_proxy_cannot_reach_the_remote_mcp_listener(tmp_path):
+    """The optional MCP-only listener is as off-limits as the API port."""
+    accepted = []
+
+    async def remote_mcp(reader, writer):
+        accepted.append(True)
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+        await writer.drain()
+        writer.close()
+
+    proxy = engine(tmp_path, free_port())
+    remote_port = free_port()
+
+    async def through_proxy() -> bytes:
+        reader, writer = await asyncio.open_connection("127.0.0.1", proxy.settings.proxy_port)
+        authority = f"127.0.0.1:{remote_port}"
+        writer.write(
+            (
+                f"POST http://{authority}/mcp/mcp HTTP/1.1\r\nHost: {authority}\r\n"
+                "Content-Length: 0\r\nConnection: close\r\n\r\n"
+            ).encode()
+        )
+        await writer.drain()
+        response = await asyncio.wait_for(reader.read(), 3)
+        writer.close()
+        await writer.wait_closed()
+        return response
+
+    async with await asyncio.start_server(remote_mcp, "127.0.0.1", remote_port):
+        await proxy.start()
+        try:
+            # Unknown to the guard, it is just another local service.
+            assert (await through_proxy()).startswith(b"HTTP/1.1 200")
+            proxy.management_guard.extra_listeners = lambda: [("127.0.0.1", remote_port)]
+            response = await through_proxy()
+            assert not response or response.startswith(b"HTTP/1.1 502"), response[:200]
+            assert accepted == [True]
+        finally:
+            await proxy.stop()
+            proxy.store.close()

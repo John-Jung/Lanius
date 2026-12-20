@@ -77,6 +77,9 @@ from .. import diagnostics, updates
 from ..addons.scope import ScopeError, rule_from_url
 from .. import browser, ca_trust, cookie_import
 from ..config import Settings
+from ..mcp.remote import (
+    MCP_REMOTE_SETTING, RemoteListenerError, RemoteMcpApp, RemoteMcpListener, is_loopback,
+)
 from ..management import valid_management_host
 from ..content_encoding import (
     AUTO_DECOMPRESS_SETTING,
@@ -93,7 +96,7 @@ from ..db.compact_bodies import BodyCleanupFilter, ResponseContent
 from ..db.database_import import SQLITE_HEADER, PreparedDatabase, prepare_database
 from ..events import EventBroker
 from ..processes import list_processes
-from ..proxy import ProxyEngine, ProxyStartError, local_capture_state
+from ..proxy import ProxyEngine, ProxyStartError, bindable_addresses, local_capture_state
 from ..preview import (
     MAX_PREVIEW_BYTES,
     MAX_PREVIEW_STYLESHEETS,
@@ -118,7 +121,8 @@ EXPORT_BATCH_SIZE = 200
 MCP_AUTH_TOKEN_SETTING = "mcp_auth_token"
 MCP_ENABLED_SETTING = "mcp_enabled"
 LOCAL_TRUST_SETTINGS = (
-    MCP_AUTH_TOKEN_SETTING, TRUSTED_CA_SETTING, TLS_EXCEPTIONS_SETTING, TLS_INSECURE_SETTING,
+    MCP_AUTH_TOKEN_SETTING, MCP_REMOTE_SETTING,
+    TRUSTED_CA_SETTING, TLS_EXCEPTIONS_SETTING, TLS_INSECURE_SETTING,
 )
 # A detail pane is an inspection window, not a bulk-body transport.  The raw
 # bytes remain in SQLite and can be fetched in explicit chunks below.
@@ -572,6 +576,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Built below, then started by the lifespan (its session manager needs a
     # running task group before it can serve requests).
     mcp_app: Any | None = None
+    # Optional MCP-only listener beyond loopback; see app/mcp/remote.py.
+    mcp_remote: RemoteMcpListener | None = None
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -590,6 +596,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if mcp_app is not None and hasattr(mcp_app, "router"):
                 await stack.enter_async_context(mcp_app.router.lifespan_context(mcp_app))
             startup_progress.report("api")
+            await start_saved_remote_mcp()
             loop = asyncio.get_running_loop()
 
             def prepare_stop_from_thread(timeout: float) -> None:
@@ -601,6 +608,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 yield
             finally:
                 app.state.prepare_stop_from_thread = None
+                if mcp_remote is not None:
+                    await mcp_remote.stop()
                 await egress_ip.stop()
                 mcp_server = getattr(app.state, "mcp", None)
                 if mcp_server is not None:
@@ -639,6 +648,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             app.mount("/mcp", mcp_app)
             app.state.mcp = mcp_server
+            mcp_remote = RemoteMcpListener(
+                RemoteMcpApp(
+                    mcp_app,
+                    token=lambda: store.get_setting(MCP_AUTH_TOKEN_SETTING) or None,
+                    enabled=lambda: mcp_enabled(),
+                    loopback_authority=lambda: f"127.0.0.1:{settings.api_port}",
+                ),
+                log_level=settings.log_level,
+            )
+            # Proxy, Replay and upstream CONNECT must not reach it either.
+            engine.management_guard.extra_listeners = lambda: (
+                [(mcp_remote.host, mcp_remote.port)]
+                if mcp_remote is not None and mcp_remote.running
+                and mcp_remote.host is not None and mcp_remote.port is not None
+                else []
+            )
         except Exception:  # pragma: no cover - MCP is optional
             logger.warning("MCP server unavailable", exc_info=True)
 
@@ -1744,6 +1769,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"cleared": removed}
 
+    async def start_saved_remote_mcp() -> None:
+        """Reopen remote MCP access the user left on. Never fatal."""
+        raw = store.get_setting(MCP_REMOTE_SETTING)
+        if mcp_remote is None or not raw:
+            return
+        try:
+            saved = json.loads(raw)
+            if not store.get_setting(MCP_AUTH_TOKEN_SETTING):
+                raise RemoteListenerError("authentication was turned off")
+            await mcp_remote.start(str(saved["host"]), int(saved["port"]))
+        except (RemoteListenerError, ValueError, KeyError, TypeError) as exc:
+            mcp_remote.host = saved.get("host") if isinstance(saved, dict) else None
+            mcp_remote.error = str(exc)
+            logger.warning("remote MCP listener not started: %s", exc)
+
+    def mcp_remote_state() -> dict[str, Any]:
+        addresses = bindable_addresses()
+        if mcp_remote is None:
+            return {"available": False, "addresses": addresses}
+        return {
+            "available": True,
+            "active": store.get_setting(MCP_REMOTE_SETTING) is not None,
+            "running": mcp_remote.running,
+            "host": mcp_remote.host,
+            "port": mcp_remote.port,
+            "error": mcp_remote.error,
+            "exposed": mcp_remote.host is not None and not is_loopback(mcp_remote.host),
+            "urls": mcp_remote.urls(addresses),
+            "addresses": addresses,
+        }
+
     def mcp_state() -> dict[str, Any]:
         server = getattr(app.state, "mcp", None)
         tools: list[dict[str, Any]] = []
@@ -1771,6 +1827,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "host": settings.api_host,
             "port": settings.api_port,
             "tools": tools,
+            "remote": mcp_remote_state(),
         }
 
     @app.get("/api/mcp")
@@ -1785,15 +1842,42 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         is off, which avoids rebuilding the app to change one setting.
         ``auth`` turns bearer authentication on (keeping an existing token)
         or off; ``regenerate_token`` replaces the token, so clients holding
-        the old one stop working.
+        the old one stop working. ``remote`` is ``{"host", "port"}`` to
+        serve MCP alone on another address (which forces a token on), or
+        ``false`` to close that listener.
         """
         if settings.disable_mcp:
             raise HTTPException(status_code=409, detail="MCP is disabled at startup")
         enabled = payload.get("enabled")
         auth = payload.get("auth")
         regenerate = payload.get("regenerate_token", False)
-        if enabled is None and auth is None and not regenerate:
+        remote = payload.get("remote")
+        if enabled is None and auth is None and not regenerate and remote is None:
             raise HTTPException(status_code=422, detail="enabled must be true or false")
+        if remote is not None and remote is not False:
+            if not isinstance(remote, dict):
+                raise HTTPException(status_code=422, detail="remote must be an object or false")
+            host = remote.get("host")
+            port = remote.get("port")
+            if isinstance(port, str) and port.isdigit():
+                port = int(port)
+            if not isinstance(host, str) or not host.strip():
+                raise HTTPException(status_code=422, detail="remote.host must be an address")
+            if not isinstance(port, int) or isinstance(port, bool):
+                raise HTTPException(status_code=422, detail="remote.port must be a number")
+            if port == settings.api_port:
+                raise HTTPException(status_code=422, detail="remote.port must differ from the API port")
+            remote = {"host": host.strip(), "port": port}
+        if mcp_remote is None and remote:
+            raise HTTPException(status_code=409, detail="MCP server unavailable")
+        remote_on = bool(remote) or (
+            remote is None and store.get_setting(MCP_REMOTE_SETTING) is not None
+        )
+        if auth is False and remote_on:
+            raise HTTPException(
+                status_code=409,
+                detail="remote MCP access needs a token; turn remote access off first",
+            )
         for name, value in (
             ("enabled", enabled), ("auth", auth), ("regenerate_token", regenerate),
         ):
@@ -1806,8 +1890,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             store.delete_setting(MCP_AUTH_TOKEN_SETTING)
         else:
             current = store.get_setting(MCP_AUTH_TOKEN_SETTING)
-            if (regenerate and (current or auth)) or (auth and not current):
+            if (regenerate and (current or auth)) or (auth and not current) or (
+                remote and not current
+            ):
                 store.set_setting(MCP_AUTH_TOKEN_SETTING, secrets.token_urlsafe(32))
+        if remote is False and mcp_remote is not None:
+            await mcp_remote.stop()
+            store.delete_setting(MCP_REMOTE_SETTING)
+        elif remote and mcp_remote is not None:
+            try:
+                await mcp_remote.start(remote["host"], remote["port"])
+            except RemoteListenerError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            store.set_setting(MCP_REMOTE_SETTING, json.dumps(remote))
         return mcp_state()
 
     @app.get("/api/http-protocol")

@@ -28,11 +28,26 @@ class ManagementGuardAddon:
         self._dialing: WeakValueDictionary[str, ConnectionHandler] = (
             WeakValueDictionary()
         )
+        # Other Lanius-owned listeners, such as the remote MCP listener, as
+        # (bind host, port) pairs. Read on every check so they can move.
+        self.extra_listeners: Callable[[], list[tuple[str, int]]] = list
+
+    def _listeners(self) -> list[tuple[str, int]]:
+        return [(self.settings.api_host, self.settings.api_port), *self.extra_listeners()]
+
+    def _ports(self) -> set[int]:
+        return {port for _, port in self._listeners()}
+
+    def _is_management(self, host: str, port: int) -> bool:
+        return any(
+            port == listen_port and management_host(host, bind_host)
+            for bind_host, listen_port in self._listeners()
+        )
 
     def allows_http(self, flow: http.HTTPFlow) -> bool:
         request = flow.request
-        return request.port != self.settings.api_port or not any(
-            management_host(host, self.settings.api_host)
+        return not any(
+            self._is_management(host, request.port)
             for host in (request.host, request.pretty_host)
         )
 
@@ -42,7 +57,7 @@ class ManagementGuardAddon:
         # port require a concrete non-management IP for this kind of tunnel.
         request = flow.request
         delegated_name = (
-            request.port == self.settings.api_port
+            request.port in self._ports()
             and isinstance(flow.client_conn.proxy_mode, UpstreamMode)
             and numeric_host(request.host) is None
         )
@@ -63,10 +78,10 @@ class ManagementGuardAddon:
         if server.error or not server.address or server.transport_protocol != "tcp":
             return
         host, port = server.address
-        if port != self.settings.api_port:
+        if port not in self._ports():
             return
         handler = self.handler_for(data.client.id)
-        if handler is None or management_host(host, self.settings.api_host):
+        if handler is None or self._is_management(host, port):
             server.error = BLOCKED
             return
         try:
@@ -75,7 +90,7 @@ class ManagementGuardAddon:
                     host, port, type=socket.SOCK_STREAM
                 )
                 if not answers or any(
-                    management_host(str(addr[0]), self.settings.api_host)
+                    self._is_management(str(addr[0]), port)
                     for _, _, _, _, addr in answers
                 ):
                     server.error = BLOCKED
@@ -94,9 +109,8 @@ class ManagementGuardAddon:
         handler = self._dialing.pop(server.id, None)
         if handler is None:
             return
-        if server.peername and not management_host(
-            server.peername[0], self.settings.api_host
-        ):
+        port = server.address[1] if server.address else 0
+        if server.peername and not self._is_management(server.peername[0], port):
             return
         writer = handler.transports[server].writer
         assert writer is not None

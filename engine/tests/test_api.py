@@ -2585,3 +2585,76 @@ def test_spreadsheet_preview_charges_repeated_shared_strings(client, monkeypatch
     assert client.get("/api/flows/sheet/response-preview").json()["kind"] == "spreadsheet"
     monkeypatch.setattr("app.preview.MAX_PREVIEW_BYTES", 8192)
     assert client.get("/api/flows/sheet/response-preview").json() == {"kind": "unavailable", "reason": "too_large"}
+
+
+MCP_INITIALIZE = {
+    "jsonrpc": "2.0", "id": 1, "method": "initialize",
+    "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "test", "version": "0"},
+    },
+}
+
+
+def test_remote_mcp_listener_serves_only_mcp_and_always_needs_a_token(client) -> None:
+    """Remote access is MCP alone, behind a mandatory token, never /api."""
+    import httpx
+
+    port = free_port()
+    state = client.post("/api/mcp", json={"remote": {"host": "127.0.0.2", "port": port}})
+    if state.status_code == 409 and "cannot listen" in state.json()["detail"]:
+        pytest.skip("127.0.0.2 is not bindable on this host")
+    body = state.json()
+    remote = body["remote"]
+    assert remote["running"] is True and remote["active"] is True
+    # Turning remote access on creates the token it requires.
+    assert body["auth_required"] is True
+    token = body["token"]
+    assert remote["urls"] == [f"http://127.0.0.2:{port}/mcp/mcp"]
+    assert client.app.state.store.get_setting("mcp_remote_listener") is not None
+
+    base = f"http://127.0.0.2:{port}"
+    auth = {**MCP_HEADERS, "Authorization": f"Bearer {token}"}
+    with httpx.Client(base_url=base, timeout=5) as remote_client:
+        # The management API is simply not there.
+        assert remote_client.get("/api/mcp", headers=auth).status_code == 404
+        assert remote_client.get("/api/flows", headers=auth).status_code == 404
+        # No token, wrong token: refused.
+        assert remote_client.post("/mcp/mcp", headers=MCP_HEADERS, json=MCP_PING).status_code == 401
+        wrong = {**MCP_HEADERS, "Authorization": "Bearer nope"}
+        assert remote_client.post("/mcp/mcp", headers=wrong, json=MCP_PING).status_code == 401
+        # A browser page cannot drive it even with the token.
+        browser = {**auth, "Origin": "http://evil.example"}
+        assert remote_client.post("/mcp/mcp", headers=browser, json=MCP_PING).status_code == 403
+        # The right token gets through the MCP host guard despite a foreign Host.
+        ok = remote_client.post("/mcp/mcp", headers=auth, json=MCP_INITIALIZE)
+        assert ok.status_code == 200, ok.text
+
+    # The token cannot be dropped while the listener is open.
+    assert client.post("/api/mcp", json={"auth": False}).status_code == 409
+    # Regenerating it locks the old one out at once.
+    renewed = client.post("/api/mcp", json={"regenerate_token": True}).json()["token"]
+    with httpx.Client(base_url=base, timeout=5) as remote_client:
+        old = remote_client.post("/mcp/mcp", headers=auth, json=MCP_PING)
+        assert old.status_code == 401
+        fresh = {**MCP_HEADERS, "Authorization": f"Bearer {renewed}"}
+        assert remote_client.post("/mcp/mcp", headers=fresh, json=MCP_INITIALIZE).status_code == 200
+
+    closed = client.post("/api/mcp", json={"remote": False}).json()["remote"]
+    assert closed["running"] is False and closed["active"] is False
+    assert client.app.state.store.get_setting("mcp_remote_listener") is None
+    with pytest.raises(httpx.ConnectError):
+        httpx.post(f"{base}/mcp/mcp", headers=auth, json=MCP_PING, timeout=2)
+
+
+def test_remote_mcp_listener_rejects_bad_addresses_and_keeps_the_old_one(client) -> None:
+    port = free_port()
+    assert client.post("/api/mcp", json={"remote": {"host": "127.0.0.1", "port": port}}).status_code == 200
+    bad = client.post("/api/mcp", json={"remote": {"host": "not-an-ip", "port": free_port()}})
+    assert bad.status_code == 409
+    state = client.get("/api/mcp").json()["remote"]
+    assert state["running"] is True and state["port"] == port
+    api_port = client.app.state.settings.api_port
+    clash = client.post("/api/mcp", json={"remote": {"host": "127.0.0.1", "port": api_port}})
+    assert clash.status_code == 422
+    assert client.post("/api/mcp", json={"remote": "yes"}).status_code == 422

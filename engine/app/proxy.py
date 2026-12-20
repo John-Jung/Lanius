@@ -199,7 +199,7 @@ def _is_loopback(host: str) -> bool:
         return host in {"localhost", ""}
 
 
-def _bindable_addresses() -> list[dict[str, str]]:
+def bindable_addresses() -> list[dict[str, str]]:
     """Addresses this machine can bind, for the UI to offer.
 
     Includes the two that always make sense, then whatever the interfaces
@@ -299,7 +299,7 @@ def _upstream_loops_back(url: str, listen_host: str, listen_port: int) -> bool:
     if _is_loopback(host):
         return listen_host in {ALL_INTERFACES, "::", ""} or _is_loopback(listen_host)
     if listen_host in {ALL_INTERFACES, "::", ""}:
-        return host in {entry["host"] for entry in _bindable_addresses()}
+        return host in {entry["host"] for entry in bindable_addresses()}
     return False
 
 
@@ -818,7 +818,7 @@ class ProxyEngine:
         return {
             "listeners": self._listener_states(),
             "primary_id": self.primary_listener_id,
-            "addresses": _bindable_addresses(),
+            "addresses": bindable_addresses(),
         }
 
     def listener_state(self) -> dict[str, Any]:
@@ -826,7 +826,7 @@ class ProxyEngine:
         primary = next(
             state for state in self._listener_states() if state["primary"]
         )
-        return {**primary, "addresses": _bindable_addresses()}
+        return {**primary, "addresses": bindable_addresses()}
 
     def upstream_state(self) -> dict[str, Any]:
         return {

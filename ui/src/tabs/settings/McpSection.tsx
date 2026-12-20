@@ -8,6 +8,7 @@ import {
   setDesktopApiPort,
   setMcpAuth,
   setMcpEnabled,
+  setMcpRemote,
 } from '../../api/client';
 import type { McpState } from '../../api/types';
 import { connectStream } from '../../api/stream';
@@ -20,12 +21,18 @@ import {
 } from '../../i18n';
 import { UndoableInput } from '../../components/UndoableText';
 import { notifyClipboardError, writeClipboardTextWithFeedback } from '../../clipboard';
+import { BindAddressField, bindChoices, isLoopback } from './BindAddressField';
+
+// A sensible first suggestion: the API port's neighbour.
+const remotePortSuggestion = (apiPort: number) => String(apiPort < 65535 ? apiPort + 1 : apiPort - 1);
 
 export function McpSection() {
   const { t } = useI18n();
   const saved = useSettingsToast('mcp.section');
   const [state, setState] = useState<McpState | null>(null);
   const [port, setPort] = useState('');
+  const [remoteHost, setRemoteHost] = useState('');
+  const [remotePort, setRemotePort] = useState('');
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<Message | null>(null);
   const [error, setError] = useState<Message | null>(null);
@@ -44,6 +51,9 @@ export function McpSection() {
           if (!live || request !== generation.current) return;
           setState({ ...next, tools: next.tools ?? [] });
           setPort((current) => current || String(next.port));
+          setRemoteHost((current) => current || next.remote?.host || '');
+          setRemotePort((current) => current
+            || (next.remote?.port ? String(next.remote.port) : remotePortSuggestion(next.port)));
           setError(null);
         })
         .catch((err) => {
@@ -132,15 +142,49 @@ export function McpSection() {
     }
   };
 
+  const changeRemote = async (remote: { host: string; port: number } | false) => {
+    if (remote) {
+      if (!Number.isInteger(remote.port) || remote.port < 1 || remote.port > 65535) {
+        setError(msg('mcp.portInvalid'));
+        return;
+      }
+    }
+    ++generation.current;
+    setBusy(true);
+    setError(null);
+    setNote(null);
+    try {
+      const next = await setMcpRemote(remote);
+      ++generation.current;
+      setState({ ...next, tools: next.tools ?? [] });
+      setNote(remote
+        ? msg('mcp.remoteApplied', { host: remote.host, port: remote.port })
+        : msg('mcp.remoteStopped'));
+      saved();
+    } catch (err) {
+      setError(rawMsg((err as Error).message));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remote = state.remote;
+  const remoteActive = Boolean(remote?.active);
+  const remoteAddresses = bindChoices(remote?.addresses);
+  const remoteDirty = remoteHost !== (remote?.host ?? '')
+    || remotePort !== String(remote?.port ?? '');
+  const remoteUrl = remote?.urls?.[0] ?? null;
+
   // What a user pastes into their agent's config. Written out here rather
   // than in the docs so it carries the port this engine is actually on.
   const token = state.auth_required ? state.token ?? null : null;
+  const clientUrl = remoteUrl ?? state.url;
   const clientConfig = JSON.stringify(
     {
       mcpServers: {
         lanius: {
           type: 'http',
-          url: state.url,
+          url: clientUrl,
           ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
         },
       },
@@ -152,12 +196,12 @@ export function McpSection() {
   const clientCommands = [
     {
       name: 'Codex',
-      command: `codex mcp add lanius --url ${state.url}`
+      command: `codex mcp add lanius --url ${clientUrl}`
         + (token ? ' --bearer-token-env-var LANIUS_MCP_TOKEN' : ''),
     },
     {
       name: 'Claude Code',
-      command: `claude mcp add --transport http --scope user lanius ${state.url}`
+      command: `claude mcp add --transport http --scope user lanius ${clientUrl}`
         + (token ? ` --header "Authorization: Bearer ${token}"` : ''),
     },
   ];
@@ -244,7 +288,8 @@ export function McpSection() {
                 id="mcp-auth"
                 type="checkbox"
                 checked={Boolean(state.auth_required)}
-                disabled={busy}
+                disabled={busy || (remoteActive && Boolean(state.auth_required))}
+                title={remoteActive ? t('mcp.remoteTokenLocked') : undefined}
                 onChange={(event) => void changeAuth({ auth: event.target.checked })}
               />{' '}
               {t('mcp.auth')}
@@ -292,6 +337,73 @@ export function McpSection() {
                 {t('mcp.applyPort')}
               </button>
               <span className="muted">{t('mcp.portHelp')}</span>
+            </div>
+          )}
+
+          {remote?.available && (
+            <div className="mcp-remote">
+              <h4>{t('mcp.remoteHeading')}</h4>
+              <p className="muted">{t('mcp.remoteHelp')}</p>
+              <div className="settings-row">
+                <label htmlFor="mcp-remote">
+                  <input
+                    id="mcp-remote"
+                    type="checkbox"
+                    checked={remoteActive}
+                    disabled={busy || (!remoteActive && !remoteHost)}
+                    onChange={(event) => void changeRemote(event.target.checked
+                      ? { host: remoteHost, port: Number(remotePort) }
+                      : false)}
+                  />{' '}
+                  {t('mcp.remoteEnable')}
+                </label>
+              </div>
+              <BindAddressField
+                id="mcp-remote-host"
+                label={t('mcp.remoteBind')}
+                value={remoteHost}
+                addresses={remoteAddresses}
+                disabled={busy}
+                onChange={setRemoteHost}
+              />
+              <div className="settings-row">
+                <label htmlFor="mcp-remote-port">{t('mcp.remotePort')}</label>
+                <UndoableInput
+                  id="mcp-remote-port"
+                  type="number"
+                  min="1"
+                  max="65535"
+                  className="mono"
+                  value={remotePort}
+                  disabled={busy}
+                  onValueChange={setRemotePort}
+                />
+                {remoteActive && (
+                  <button
+                    type="button"
+                    disabled={busy || !remoteHost || !remoteDirty}
+                    onClick={() => void changeRemote({ host: remoteHost, port: Number(remotePort) })}
+                  >
+                    {t('mcp.remoteApply')}
+                  </button>
+                )}
+              </div>
+              {remoteHost && !isLoopback(remoteHost) && (
+                <p className="banner warn">{t('mcp.remoteExposed')}</p>
+              )}
+              {remoteActive && (
+                <p className={remote.running ? 'muted' : 'banner error'}>
+                  {remote.running
+                    ? t('mcp.remoteRunning')
+                    : t('mcp.remoteDown', { message: remote.error ?? '' })}
+                </p>
+              )}
+              {(remote.urls?.length ?? 0) > 0 && (
+                <dl className="settings-grid mono">
+                  <dt>{t('mcp.remoteUrls')}</dt>
+                  {remote.urls!.map((url) => <dd key={url}>{url}</dd>)}
+                </dl>
+              )}
             </div>
           )}
 

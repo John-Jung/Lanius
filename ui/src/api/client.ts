@@ -1232,6 +1232,17 @@ export function setMcpAuth(
   });
 }
 
+/** Serve MCP alone on another address (token required), or stop doing so. */
+export function setMcpRemote(
+  remote: { host: string; port: number } | false,
+): Promise<import('./types').McpState> {
+  return request('/api/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ remote }),
+  });
+}
+
 export function getListener(): Promise<import('./types').ListenerState> {
   return request('/api/listener');
 }

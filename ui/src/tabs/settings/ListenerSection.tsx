@@ -21,12 +21,14 @@ import {
   type Message,
 } from '../../i18n';
 import { UndoableInput } from '../../components/UndoableText';
+import {
+  BindAddressField,
+  LOOPBACK,
+  bindChoices,
+  isLoopback,
+} from './BindAddressField';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { useSettingsToast } from '../../components/useSettingsToast';
-
-const LOOPBACK = '127.0.0.1';
-const ALL_INTERFACES = '0.0.0.0';
-const OTHER_HOST = '\u0000other\u0000';
 
 interface ListenerDraft {
   id: string | null;
@@ -57,10 +59,6 @@ function normalizeState(next: ListenersState | ListenerState): ListenersState {
   };
 }
 
-function isLoopback(host: string): boolean {
-  return host === 'localhost' || host === '::1' || host.startsWith('127.');
-}
-
 export function ListenerSection() {
   const { t } = useI18n();
   const saved = useSettingsToast('listener.section');
@@ -87,15 +85,7 @@ export function ListenerSection() {
       : null;
   }
 
-  const addresses = state.addresses.length > 0
-    ? state.addresses
-    : [
-        { host: LOOPBACK, label: LOOPBACK },
-        { host: ALL_INTERFACES, label: ALL_INTERFACES },
-      ];
-  const knownDraftHost = draft
-    ? addresses.some((entry) => entry.host === draft.host)
-    : true;
+  const addresses = bindChoices(state.addresses);
   const draftExposed = Boolean(draft?.host) && !isLoopback(draft?.host ?? '');
 
   const beginAdd = () => {
@@ -252,40 +242,14 @@ export function ListenerSection() {
       {draft && (
         <div className="listener-editor">
           <h4>{t(draft.id ? 'listener.editTitle' : 'listener.addTitle')}</h4>
-          <div className="settings-row">
-            <label htmlFor="listener-host">{t('listener.bind')}</label>
-            <select
-              id="listener-host"
-              value={knownDraftHost ? draft.host : OTHER_HOST}
-              disabled={busy}
-              onChange={(event) => setDraft({
-                ...draft,
-                host: event.target.value === OTHER_HOST ? '' : event.target.value,
-              })}
-            >
-              {addresses.map((entry) => (
-                <option key={entry.host} value={entry.host}>
-                  {entry.host === LOOPBACK || entry.host === ALL_INTERFACES
-                    ? `${entry.label} (${entry.host})`
-                    : entry.host}
-                </option>
-              ))}
-              <option value={OTHER_HOST}>{t('listener.hostOther')}</option>
-            </select>
-          </div>
-          {!knownDraftHost && (
-            <div className="settings-row">
-              <label htmlFor="listener-custom">{t('listener.hostOther')}</label>
-              <UndoableInput
-                id="listener-custom"
-                className="mono"
-                placeholder={t('listener.hostPlaceholder')}
-                value={draft.host}
-                disabled={busy}
-                onValueChange={(host) => setDraft({ ...draft, host })}
-              />
-            </div>
-          )}
+          <BindAddressField
+            id="listener-host"
+            label={t('listener.bind')}
+            value={draft.host}
+            addresses={addresses}
+            disabled={busy}
+            onChange={(host) => setDraft({ ...draft, host })}
+          />
           <div className="settings-row">
             <label htmlFor="listener-port">{t('listener.port')}</label>
             <UndoableInput

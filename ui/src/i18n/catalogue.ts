@@ -1329,6 +1329,21 @@ const en = {
   'mcp.writesWarning':
     'Some tools act rather than look: they can send requests through the proxy, change your scope, and release held requests. Connect agents you trust.',
   'mcp.localOnly': 'Reachable from this machine only, like the rest of the API.',
+  'mcp.remoteHeading': 'Remote access',
+  'mcp.remoteHelp':
+    'Serve MCP, and nothing else of the API, on another address so an agent on a different machine can connect. A token is always required here.',
+  'mcp.remoteEnable': 'Allow agents on other machines',
+  'mcp.remoteBind': 'Bind address',
+  'mcp.remotePort': 'Port',
+  'mcp.remoteApply': 'Apply',
+  'mcp.remoteApplied': 'Remote MCP listening on {host}:{port}.',
+  'mcp.remoteStopped': 'Remote MCP access is off.',
+  'mcp.remoteRunning': 'Listening',
+  'mcp.remoteDown': 'Not listening: {message}',
+  'mcp.remoteExposed':
+    'Reachable from other machines. Prefer a VPN address such as Tailscale over all interfaces: traffic is plain HTTP, so the token can be read on an untrusted network.',
+  'mcp.remoteUrls': 'Remote endpoint',
+  'mcp.remoteTokenLocked': 'Turn remote access off before removing the token.',
   'mcp.auth': 'Require a bearer token',
   'mcp.authHelp':
     'Off by default, so local agents connect without setup. Turn it on when other people or programs on this machine should not read your capture; agents then send the token below.',
@@ -3148,6 +3163,21 @@ const ko: Catalogue = {
   'mcp.writesWarning':
     '보기만 하지 않고 실제로 동작하는 도구가 있습니다. 프록시로 요청을 보내고, 스코프를 바꾸고, 멈춰 둔 요청을 내보낼 수 있습니다. 신뢰하는 에이전트만 연결하세요.',
   'mcp.localOnly': '나머지 API와 마찬가지로 이 컴퓨터에서만 접속할 수 있습니다.',
+  'mcp.remoteHeading': '원격 접속',
+  'mcp.remoteHelp':
+    '다른 컴퓨터의 에이전트가 접속할 수 있도록, API 중 MCP만 다른 주소에서 제공합니다. 여기서는 항상 토큰이 필요합니다.',
+  'mcp.remoteEnable': '다른 컴퓨터의 에이전트 접속 허용',
+  'mcp.remoteBind': '바인딩 주소',
+  'mcp.remotePort': '포트',
+  'mcp.remoteApply': '적용',
+  'mcp.remoteApplied': '원격 MCP가 {host}:{port}에서 대기 중입니다.',
+  'mcp.remoteStopped': '원격 MCP 접속을 껐습니다.',
+  'mcp.remoteRunning': '대기 중',
+  'mcp.remoteDown': '대기하지 않음: {message}',
+  'mcp.remoteExposed':
+    '다른 컴퓨터에서 접속할 수 있습니다. 모든 인터페이스보다 Tailscale 같은 VPN 주소를 권장합니다. 평문 HTTP라서 신뢰할 수 없는 네트워크에서는 토큰이 노출될 수 있습니다.',
+  'mcp.remoteUrls': '원격 엔드포인트',
+  'mcp.remoteTokenLocked': '토큰을 끄려면 먼저 원격 접속을 끄세요.',
   'mcp.auth': 'Bearer 토큰 요구',
   'mcp.authHelp':
     '기본은 꺼져 있어 로컬 에이전트가 별도 설정 없이 연결됩니다. 이 컴퓨터의 다른 사용자나 프로그램이 캡처를 읽지 못하게 하려면 켜세요. 에이전트는 아래 토큰을 보내야 합니다.',
